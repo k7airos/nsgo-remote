@@ -285,10 +285,9 @@ func (h *Host) ensureInit() (*server.Server, error) {
 			if err != nil {
 				return nil, err
 			}
-			j := display.NewJournal(path, displayToInternal{modes})
-			if fi, ok := modes.(displayFromInternal); ok {
-				j.Virtual, _ = fi.b.(display.Virtuals)
-			}
+			b := internalBackend(modes)
+			j := display.NewJournal(path, b)
+			j.Virtual, _ = b.(display.Virtuals)
 			if sd, ok := cfg.Displays.(shownDisplays); ok {
 				j.OnVirtual = sd.sel.StandIn
 			}

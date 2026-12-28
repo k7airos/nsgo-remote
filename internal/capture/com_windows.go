@@ -129,9 +129,10 @@ const (
 	// output's color space with HDR on.
 	colorSpaceHDR10 = 12
 
-	rotation90  = 2 // DXGI_MODE_ROTATION_ROTATE90
-	rotation180 = 3
-	rotation270 = 4
+	rotationNone = 1
+	rotation90   = 2 // DXGI_MODE_ROTATION_ROTATE90
+	rotation180  = 3
+	rotation270  = 4
 )
 
 type rect struct{ left, top, right, bottom int32 }

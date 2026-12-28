@@ -476,6 +476,9 @@ type duplication struct {
 	rotation      uint32
 	scale         float32
 	fresh         bool
+	// gdi is the GDI device and mode its mode as the duplication opened.
+	gdi  string
+	mode display.Mode
 	// screenFn overrides screenFrame in unit tests.
 	screenFn func(w, h int) (*Frame, error)
 	// conv converts the desktop into NV12, made for the first one. Without
@@ -501,6 +504,8 @@ func duplicate(device string) (_ *duplication, err error) {
 		return nil, fmt.Errorf("capture: CreateDXGIFactory1: %w", hr)
 	}
 	defer factory.release()
+	// Before the output's description, so a change in between shows.
+	mode, _ := display.Current(device)
 	adapter, output, desc, err := findOutput(factory, device)
 	if err != nil {
 		return nil, err
@@ -508,7 +513,7 @@ func duplicate(device string) (_ *duplication, err error) {
 	defer adapter.release()
 	defer output.release()
 
-	d := &duplication{fresh: true, rotation: desc.rotation}
+	d := &duplication{fresh: true, rotation: desc.rotation, gdi: device, mode: mode}
 	defer func() {
 		if err != nil {
 			d.close()
@@ -621,6 +626,11 @@ func (d *duplication) frame(mu *sync.Mutex) (*Frame, error) {
 		}
 		return nil, errWaitTimeout
 	}
+	if d.turned() {
+		res.release()
+		d.dupl.call(duplReleaseFrame)
+		return nil, errAccessLost
+	}
 	st, err := d.copyFrame(res)
 	res.release()
 	// The copies are queued, so the desktop goes back before they finish.
@@ -664,6 +674,14 @@ func (d *duplication) frame(mu *sync.Mutex) (*Frame, error) {
 	}, at, release), nil
 }
 
+// turned reports whether the output changed its size or orientation since the
+// duplication opened. A driver without rotation of its own, as Microsoft's
+// basic one, keeps the duplication as Windows turns the desktop for it.
+func (d *duplication) turned() bool {
+	m, ok := display.Current(d.gdi)
+	return ok && (m.Width != d.mode.Width || m.Height != d.mode.Height || m.Transform != d.mode.Transform)
+}
+
 // screen returns GDI's copy of the screen for a new duplication: it may
 // send nothing until the desktop changes, and sends nothing while the
 // display sleeps, yet a session starts with a picture. Transient GDI errors
@@ -693,7 +711,7 @@ func (d *duplication) copyFrame(res *com) (*staging, error) {
 	if d.conv == nil && d.staging == nil {
 		var desc texture2DDesc
 		desktop.call(textureGetDesc, uintptr(unsafe.Pointer(&desc)))
-		if d.conv, err = newConverter(d.device, desc, d.width, d.height, d.rotation, d.scale); err != nil && desc.format != formatBGRA {
+		if d.conv, err = newConverter(d.device, desc, d.width, d.height, d.rotation, d.scale); err != nil && (desc.format != formatBGRA || d.rotation > rotationNone) {
 			return nil, err
 		}
 	}

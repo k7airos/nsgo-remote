@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
 	"io/fs"
 	"maps"
 	"os"
@@ -13,12 +14,23 @@ import (
 	"sync"
 )
 
-// Mode is a display's mode: its size in physical pixels, its scale and its
-// refresh rate in hertz.
+// Mode is a display's mode: its size in physical pixels before Transform
+// turns it, its scale and its refresh rate in hertz.
 type Mode struct {
 	Width, Height int
 	Scale         float64 `json:",omitempty"`
 	Refresh       float64 `json:",omitempty"`
+	// Transform is how the display is turned, by the system's own count:
+	// 0 is not at all, and an odd one lies on its side.
+	Transform int `json:",omitempty"`
+}
+
+// Size returns the size of the desktop the mode shows, as Transform turns it.
+func (m Mode) Size() (width, height int) {
+	if sideways(m.Transform) {
+		return m.Height, m.Width
+	}
+	return m.Width, m.Height
 }
 
 // Backend lists and sets the modes of a system's displays.
@@ -27,8 +39,10 @@ type Backend interface {
 	// display across processes.
 	Modes() (map[string]Mode, error)
 	// Follow sets display id's mode, the primary display's for "", closest
-	// to a view of width × height physical pixels at scale.
-	Follow(id string, width, height int, scale float64) error
+	// to a view of width × height physical pixels at scale. own holds the
+	// modes the displays had before they followed any view: a display turns
+	// from its own orientation there, or from its current one without it.
+	Follow(id string, own map[string]Mode, width, height int, scale float64) error
 	// Set sets display id's mode.
 	Set(id string, mode Mode) error
 }
@@ -36,6 +50,16 @@ type Backend interface {
 // Fixer is an optional interface a Backend may implement to tell that no view
 // changes display id, the primary display for "", since it has one mode.
 type Fixer interface{ Fixed(id string) bool }
+
+// Arranger is an optional interface a Backend may implement whose Follow moves
+// the displays beside one that changes its size, to put them back.
+type Arranger interface {
+	// Places returns where every display lies in the desktop.
+	Places() (map[string]image.Point, error)
+	// Arrange moves the displays to places, or leaves them where places no
+	// longer fits the displays there are.
+	Arrange(places map[string]image.Point) error
+}
 
 // Virtuals is an optional interface a Backend may implement to show a view
 // none of a display's modes fits on a virtual display of the view's size,
@@ -84,12 +108,13 @@ func (j *Journal) SetNoVirtual(off bool) {
 	j.mu.Unlock()
 }
 
-// journalFile is the journal's content: the displays' modes, and the
-// virtual displays standing in for displays, by the display, with "" for
-// one being made.
+// journalFile is the journal's content: the displays' modes, the places of
+// several, and the virtual displays standing in for displays, by the display,
+// with "" for one being made.
 type journalFile struct {
 	Modes   map[string]Mode
-	Virtual map[string]string `json:",omitempty"`
+	Places  map[string]image.Point `json:",omitempty"`
+	Virtual map[string]string      `json:",omitempty"`
 }
 
 // NewJournal returns a journal in the file at path for backend's displays.
@@ -143,6 +168,15 @@ func (j *Journal) FollowDisplay(id string, width, height int, scale float64) err
 	}
 	if f == nil {
 		f = &journalFile{Modes: map[string]Mode{}}
+		if a, ok := j.backend.(Arranger); ok {
+			places, err := a.Places()
+			if err != nil {
+				return err
+			}
+			if len(places) > 1 {
+				f.Places = places
+			}
+		}
 	}
 	if _, ok := f.Modes[id]; !ok || id == "" {
 		modes, err := j.backend.Modes()
@@ -166,7 +200,7 @@ func (j *Journal) FollowDisplay(id string, width, height int, scale float64) err
 			return err
 		}
 	}
-	return j.backend.Follow(id, width, height, scale)
+	return j.backend.Follow(id, f.Modes, width, height, scale)
 }
 
 // Fixed reports whether no view changes display id, the primary one for "".
@@ -314,6 +348,11 @@ func (j *Journal) Restore() error {
 	for _, id := range slices.Sorted(maps.Keys(f.Modes)) {
 		if err := j.backend.Set(id, f.Modes[id]); err != nil {
 			errs = append(errs, fmt.Errorf("display: restoring %s: %w", id, err))
+		}
+	}
+	if a, ok := j.backend.(Arranger); ok && len(errs) == 0 && f.Places != nil {
+		if err := a.Arrange(f.Places); err != nil {
+			errs = append(errs, fmt.Errorf("display: putting the displays back in place: %w", err))
 		}
 	}
 	if len(errs) > 0 {

@@ -5,6 +5,7 @@ package wayland
 import (
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"sync"
 	"time"
@@ -14,7 +15,10 @@ import (
 // ext-image-copy-capture, by opcode.
 const (
 	outputGeometry = 0
+	outputMode     = 1
 	outputName     = 4
+
+	outputModeCurrent = 1
 
 	SourceManagerCreateSource = 0
 	SourceDestroy             = 0
@@ -33,6 +37,7 @@ const (
 	frameAttachBuffer     = 1
 	frameDamageBuffer     = 2
 	frameCapture          = 3
+	frameTransform        = 0
 	framePresentationTime = 2
 	frameReady            = 3
 	frameFailed           = 4
@@ -67,15 +72,37 @@ func (c *Conn) Output(want string) (id uint32, name string, err error) {
 		}
 		i := len(list)
 		list = append(list, Output{})
+		st := &outputState{}
 		o, _ := c.Bind(g, 4, func(e *Event) {
 			switch e.Opcode {
 			case outputGeometry:
 				list[i].X, list[i].Y = int(e.Int()), int(e.Int())
+				e.Int()   // physical width
+				e.Int()   // physical height
+				e.Int()   // subpixel
+				e.Bytes() // make
+				e.Bytes() // model
+				c.mu.Lock()
+				st.transform = e.Int()
+				c.mu.Unlock()
+			case outputMode:
+				if e.Uint()&outputModeCurrent != 0 {
+					c.mu.Lock()
+					st.width, st.height = int(e.Int()), int(e.Int())
+					c.mu.Unlock()
+				}
 			case outputName:
 				list[i].Name = e.String()
 			}
 		})
 		ids = append(ids, o)
+		c.mu.Lock()
+		if c.outputs == nil {
+			c.outputs = map[uint32]*outputState{}
+		}
+		c.outputs[o] = st
+		_, c.turns = os.LookupEnv("HYPRLAND_INSTANCE_SIGNATURE")
+		c.mu.Unlock()
 	}
 	if err := c.Roundtrip(); err != nil {
 		return 0, "", err
@@ -170,13 +197,16 @@ func (s *CopySession) Constraints() (Constraints, bool) {
 // Capture copies the source into b, whose whole area is damaged so the
 // compositor fills it all. Unless it is the session's first, the compositor
 // may wait for the source to change first. done gets the time the copied
-// image was presented, or the reason the capture failed, from the
-// goroutine dispatching events.
-func (s *CopySession) Capture(b *Buffer, done func(at time.Time, failed int, ok bool)) {
+// image was presented and the transform it has yet to be turned by, or the
+// reason the capture failed, from the goroutine dispatching events.
+func (s *CopySession) Capture(b *Buffer, done func(at time.Time, transform int32, failed int, ok bool)) {
 	var at time.Time
+	var transform int32
 	frame := s.conn.NewObject(nil)
 	s.conn.Handle(frame, func(e *Event) {
 		switch e.Opcode {
+		case frameTransform:
+			transform = int32(e.Uint())
 		case framePresentationTime:
 			hi, lo, nsec := e.Uint(), e.Uint(), e.Uint()
 			at = Monotonic(uint64(hi)<<32|uint64(lo), nsec)
@@ -185,11 +215,11 @@ func (s *CopySession) Capture(b *Buffer, done func(at time.Time, failed int, ok 
 			if at.IsZero() {
 				at = time.Now()
 			}
-			done(at, 0, true)
+			done(at, transform, 0, true)
 		case frameFailed:
 			reason := int(e.Uint())
 			s.conn.Request(frame, frameDestroy)
-			done(time.Time{}, reason, false)
+			done(time.Time{}, 0, reason, false)
 		}
 	})
 	s.conn.Request(s.id, sessionCreateFrame, frame)

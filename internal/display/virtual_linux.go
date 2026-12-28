@@ -37,8 +37,9 @@ func (wlrDisplays) Fits(name string, width, height int, scale float64) (bool, er
 	if h == nil {
 		return false, fmt.Errorf("display: no output %q is enabled", name)
 	}
-	modes, _ := candidates(h.modes, h.scale, scale)
-	return Fits(modes, h.current.mode(h.scale), width, height, scale), nil
+	modes, refs := candidates(h.modes, h.scale, scale)
+	modes, _ = oriented(modes, refs, int(h.transform), false)
+	return Fits(modes, h.mode(), width, height, scale), nil
 }
 
 // AddVirtual adds a headless output of the view's pixels through Hyprland's

@@ -22,15 +22,25 @@ It may change its mind during a session: an empty size after a real one gives th
 
 What only covers the view, such as a phone's keyboard, is no resize. The client moves the picture instead, since every key pressed would otherwise rearrange the windows twice.
 
-A fixed monitor has no mode of a phone's upright shape, and the closest one is small and nearly square. It still serves an upright phone best: more of the desktop's width is in sight at once than of a wide mode with text as large. Turning the phone changes the mode.
-
-Fitted, a monitor's text is too small to read on an upright phone, so the client can open the picture as large as fills the view and let the finger move it.
+Fitted, a wide display's text is too small to read on an upright phone, so the client can open the picture as large as fills the view and let the finger move it.
 
 The server tells a client when no size it sends has an effect, as on a display with a single mode, so that an app need not offer the choice. A mode that cannot be set leaves the session running at the display's own, and the app's settings say why.
 
 Behind a desktop portal, the display keeps its mode until the first picture comes, and altogether where the user shares it for viewing only. A mode set earlier would flicker in front of someone who only lets others watch, and takes the stream away as it opens. Setting it later costs one reopened portal session, which the restore token spares the user from confirming; one who had the portal not remember the choice confirms again.
 
 GNOME's portal (seen in xdg-desktop-portal 1.21.1) can block for over a minute when any client leaves the session bus while the portal opens a stream. So whatever here uses the session bus during a session keeps its connection, and a portal that does not answer ends the session with an error instead of keeping the client waiting.
+
+## Turning the display
+
+A fixed monitor has no mode of a phone's upright shape, and the closest one is small and nearly square. So the server also considers each mode turned a quarter, which gives an upright desktop. It does so for every client that follows, since only a view much closer to a turned mode has any effect; there is no setting for it.
+
+- The orientation the user keeps is the display's own. Only one of the two quarter turns from it is used, always the same, and a flipped display stays flipped.
+- Turning rearranges the windows, so a turned mode must fit clearly better than one at the display's own orientation. Once turned, it takes less to stay than it took to turn, so a window resized near a square does not flip the display back and forth.
+- Where the system or driver cannot turn the display, it follows without.
+- Neighbouring displays move to stay beside one that changed its shape, and mirrors turn with it. The journal keeps the neighbours' places too. Windows and Hyprland arrange them on their own.
+- macOS never turns a display, as its virtual ones have any shape. Hyprland does only where it adds none.
+
+What the client gets is always upright, and it places input in that picture. Most systems capture and take input so already. wlroots does neither: it captures as the panel scans out, and turns the virtual pointer's positions with the output, so the server undoes both. Windows duplicates the panel's picture, too, and with a driver that cannot rotate it goes on after a turn without a word, so the server compares the mode itself.
 
 ## Virtual displays
 
@@ -61,7 +71,7 @@ The journal is a file, so it outlives the process. The server writes a display's
 
 A server that finds a journal left behind, after a crash or a killed process, restores it before it serves. A mode it cannot set back, as on an unplugged display, keeps the journal for the next try. macOS removes a virtual display with the process that made it, while a headless output on Hyprland waits for the journal.
 
-Restoring sets the mode from before the session, even when the user changed it meanwhile.
+Restoring sets the mode, scale and orientation from before the session, even when the user changed it meanwhile.
 
 ## Input on several displays
 

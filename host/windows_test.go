@@ -542,6 +542,12 @@ const (
 // test ends.
 func paint(t *testing.T, x, y, size int, color func(i int) uint32) {
 	t.Helper()
+	paintRect(t, x, y, size, size, color)
+}
+
+// paintRect is paint for a rectangle.
+func paintRect(t *testing.T, x, y, w, h int, color func(i int) uint32) {
+	t.Helper()
 	ready := make(chan error, 1)
 	done := make(chan struct{})
 	quit := make(chan struct{})
@@ -551,14 +557,14 @@ func paint(t *testing.T, x, y, size int, color func(i int) uint32) {
 		name, _ := syscall.UTF16PtrFromString("STATIC")
 		hwnd, _, err := createWindowEx.Call(wsExTopmost|wsExToolWindow|wsExNoActivate|wsExTransparent,
 			uintptr(unsafe.Pointer(name)), 0, wsPopup|wsVisible,
-			uintptr(x), uintptr(y), uintptr(size), uintptr(size), 0, 0, 0, 0)
+			uintptr(x), uintptr(y), uintptr(w), uintptr(h), 0, 0, 0, 0)
 		if hwnd == 0 {
 			ready <- err
 			return
 		}
 		defer destroyWindow.Call(hwnd)
 		ready <- nil
-		r := [4]int32{0, 0, int32(size), int32(size)}
+		r := [4]int32{0, 0, int32(w), int32(h)}
 		var msg [48]byte
 		for i := 0; ; i++ {
 			for {

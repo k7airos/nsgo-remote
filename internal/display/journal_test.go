@@ -31,7 +31,7 @@ func (d *displays) Modes() (map[string]Mode, error) {
 }
 
 // Follow follows with left, the primary display, for "".
-func (d *displays) Follow(id string, w, h int, scale float64) error {
+func (d *displays) Follow(id string, _ map[string]Mode, w, h int, scale float64) error {
 	if id == "" {
 		id = "left"
 	}

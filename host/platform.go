@@ -8,12 +8,17 @@ import (
 	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
-// DisplayMode is a display's mode: its size in physical pixels, its scale and
-// its refresh rate in hertz.
+// DisplayMode is a display's mode: its size in physical pixels before Transform
+// turns it, its scale and its refresh rate in hertz.
 type DisplayMode struct {
 	Width, Height int
 	Scale         float64 `json:",omitempty"`
 	Refresh       float64 `json:",omitempty"`
+	// Transform is how the display is turned, by the backend's own count: 0 is
+	// not at all, and an odd one lies on its side, its desktop Height pixels
+	// wide. A backend whose Follow turns displays gives and takes it, so that
+	// they are turned back as the session ends.
+	Transform int `json:",omitempty"`
 }
 
 // DisplayBackend lists and sets the modes of a system's displays.
@@ -65,17 +70,17 @@ func (d displayFromInternal) Modes() (map[string]DisplayMode, error) {
 	}
 	out := make(map[string]DisplayMode, len(modes))
 	for id, m := range modes {
-		out[id] = DisplayMode{Width: m.Width, Height: m.Height, Scale: m.Scale, Refresh: m.Refresh}
+		out[id] = DisplayMode(m)
 	}
 	return out, nil
 }
 
 func (d displayFromInternal) Follow(width, height int, scale float64) error {
-	return d.b.Follow("", width, height, scale)
+	return d.b.Follow("", nil, width, height, scale)
 }
 
 func (d displayFromInternal) FollowDisplay(id string, width, height int, scale float64) error {
-	return d.b.Follow(id, width, height, scale)
+	return d.b.Follow(id, nil, width, height, scale)
 }
 
 func (d displayFromInternal) Fixed(id string) bool {
@@ -84,7 +89,16 @@ func (d displayFromInternal) Fixed(id string) bool {
 }
 
 func (d displayFromInternal) Set(id string, mode DisplayMode) error {
-	return d.b.Set(id, display.Mode{Width: mode.Width, Height: mode.Height, Scale: mode.Scale, Refresh: mode.Refresh})
+	return d.b.Set(id, display.Mode(mode))
+}
+
+// internalBackend returns the display.Backend of b: the system's own, or b
+// adapted to it.
+func internalBackend(b DisplayBackend) display.Backend {
+	if d, ok := b.(displayFromInternal); ok {
+		return d.b
+	}
+	return displayToInternal{b}
 }
 
 // displayToInternal adapts a DisplayBackend to internal display.Backend.
@@ -97,12 +111,12 @@ func (d displayToInternal) Modes() (map[string]display.Mode, error) {
 	}
 	out := make(map[string]display.Mode, len(modes))
 	for id, m := range modes {
-		out[id] = display.Mode{Width: m.Width, Height: m.Height, Scale: m.Scale, Refresh: m.Refresh}
+		out[id] = display.Mode(m)
 	}
 	return out, nil
 }
 
-func (d displayToInternal) Follow(id string, width, height int, scale float64) error {
+func (d displayToInternal) Follow(id string, _ map[string]display.Mode, width, height int, scale float64) error {
 	if id == "" {
 		return d.b.Follow(width, height, scale)
 	}
@@ -118,7 +132,7 @@ func (d displayToInternal) Fixed(id string) bool {
 }
 
 func (d displayToInternal) Set(id string, mode display.Mode) error {
-	return d.b.Set(id, DisplayMode{Width: mode.Width, Height: mode.Height, Scale: mode.Scale, Refresh: mode.Refresh})
+	return d.b.Set(id, DisplayMode(mode))
 }
 
 // noopDisplay leaves the displays alone: for KeepDisplay, and for a custom

@@ -91,3 +91,23 @@ func TestXKBState(t *testing.T) {
 		t.Errorf("Caps Lock pressed gives %#x locked %#x", d, l)
 	}
 }
+
+// wlroots turns the positions of a pointer over a turned output, so those sent
+// are the panel's.
+func TestUnturned(t *testing.T) {
+	for _, c := range []struct {
+		transform      int32
+		x, y, w, h     int
+		rx, ry, rw, rh int
+	}{
+		{1, 10, 20, 1080, 1920, 20, 1070, 1920, 1080},
+		{1, 0, 0, 1080, 1920, 0, 1080, 1920, 1080},
+		{2, 10, 20, 1920, 1080, 1910, 1060, 1920, 1080},
+		{3, 10, 20, 1080, 1920, 1900, 10, 1920, 1080},
+		{4, 10, 20, 1920, 1080, 1910, 20, 1920, 1080},
+	} {
+		if rx, ry, rw, rh := unturned(c.transform, c.x, c.y, c.w, c.h); rx != c.rx || ry != c.ry || rw != c.rw || rh != c.rh {
+			t.Errorf("%+v: %d,%d of %dx%d", c, rx, ry, rw, rh)
+		}
+	}
+}

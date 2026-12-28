@@ -34,7 +34,7 @@ func TestMacModes(t *testing.T) {
 		}
 	}
 	t.Logf("%s is %+v, of %d modes, %d HiDPI", main, cur, len(refs.modes), hidpi)
-	if i := Closest(refs.modes, cur, cur.Width, cur.Height, cur.Scale); i < 0 || refs.modes[i] != cur {
+	if i := Closest(refs.modes, cur, 0, cur.Width, cur.Height, cur.Scale); i < 0 || refs.modes[i] != cur {
 		t.Errorf("the current mode %+v is not the closest to itself among the usable modes", cur)
 	}
 	if cur.Scale > 1 && hidpi == 0 {

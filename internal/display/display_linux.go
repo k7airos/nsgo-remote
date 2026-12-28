@@ -3,6 +3,7 @@ package display
 import (
 	"errors"
 	"fmt"
+	"image"
 	"math"
 	"slices"
 	"strings"
@@ -41,6 +42,8 @@ const (
 
 	configHeadSetMode       = 0
 	configHeadSetCustomMode = 1
+	configHeadSetPosition   = 2
+	configHeadSetTransform  = 3
 	configHeadSetScale      = 4
 
 	pointerCreate = 0
@@ -87,6 +90,13 @@ type outputMode struct {
 
 func (m *outputMode) mode(scale float64) Mode {
 	return Mode{Width: m.width, Height: m.height, Scale: scale, Refresh: float64(m.refresh) / 1000}
+}
+
+// mode returns the head's current mode with its scale and orientation.
+func (h *head) mode() Mode {
+	m := h.current.mode(h.scale)
+	m.Transform = int(h.transform)
+	return m
 }
 
 // outputs is the compositor's outputs as a connection first lists them.
@@ -193,7 +203,7 @@ func (wlrDisplays) Modes() (map[string]Mode, error) {
 	modes := map[string]Mode{}
 	for _, h := range s.heads {
 		if h.enabled && h.current != nil {
-			modes[h.name] = h.current.mode(h.scale)
+			modes[h.name] = h.mode()
 		}
 	}
 	return modes, nil
@@ -213,10 +223,7 @@ func List() ([]Info, error) {
 		if !h.enabled || h.current == nil {
 			continue
 		}
-		w, hgt := h.current.width, h.current.height
-		if h.transform%2 == 1 { // rotated by 90 or 270 degrees
-			w, hgt = hgt, w
-		}
+		w, hgt := h.mode().Size()
 		scale := h.scale
 		if scale <= 0 {
 			scale = 1
@@ -258,32 +265,44 @@ func (s *outputs) output(name string) *head {
 	return nil
 }
 
-// Follow sets output name's mode and scale, the primary output's for "".
-func (wlrDisplays) Follow(name string, width, height int, scale float64) error {
-	return retry(func(s *outputs) error {
-		h := s.output(name)
-		if h == nil {
-			return fmt.Errorf("display: no output %q is enabled", name)
-		}
-		mode, ref := wlrFollow(h, width, height, scale)
-		if ref == nil {
-			return nil
-		}
-		return s.apply(h, ref, mode)
+// Follow sets output name's mode, scale and orientation, the primary output's
+// for "".
+func (wlrDisplays) Follow(name string, own map[string]Mode, width, height int, scale float64) error {
+	return orUnturned(func(turn bool) (turned bool, err error) {
+		err = retry(func(s *outputs) error {
+			h := s.output(name)
+			if h == nil {
+				return fmt.Errorf("display: no output %q is enabled", name)
+			}
+			transform := ownTransform(own, h.name, int(h.transform))
+			mode, ref := wlrFollow(h, transform, turn, width, height, scale)
+			if ref == nil {
+				return nil
+			}
+			turned = mode.Transform != transform
+			return s.apply(h, ref, mode)
+		})
+		return turned, err
 	})
 }
 
 // wlrFollow returns the mode h follows the view with, or no outputMode to
 // stay as it is. A mode of exactly the view's pixels, which Fits promises in
-// place of a virtual display, comes first, then the closest logical size.
-func wlrFollow(h *head, width, height int, scale float64) (Mode, *outputMode) {
-	current := h.current.mode(h.scale)
+// place of a virtual display, comes first, then the closest logical size. The
+// output may turn from its transform own where turn is set.
+func wlrFollow(h *head, own int, turn bool, width, height int, scale float64) (Mode, *outputMode) {
+	current := h.mode()
 	modes, refs := candidates(h.modes, h.scale, scale)
-	i := Closest(modes, current, width, height, scale)
-	if i >= 0 && (modes[i].Width != width || modes[i].Height != height) {
+	modes, refs = oriented(modes, refs, own, turn)
+	i := Closest(modes, current, own, width, height, scale)
+	if i < 0 {
+		return Mode{}, nil
+	}
+	if w, hgt := modes[i].Size(); w != width || hgt != height {
 		scales := followScales(h.scale, scale)
 		modes, refs = candidates(h.modes, scales[0], scales[1:]...)
-		i = ClosestLogical(modes, current, width, height, scale)
+		modes, refs = oriented(modes, refs, own, turn)
+		i = ClosestLogical(modes, current, own, width, height, scale)
 	}
 	if i < 0 || modes[i] == current {
 		return Mode{}, nil
@@ -356,10 +375,93 @@ func retry(f func(*outputs) error) error {
 	return err
 }
 
+// boxes returns the enabled outputs and their places in the layout.
+func (s *outputs) boxes() (heads []*head, boxes []image.Rectangle) {
+	for _, h := range s.heads {
+		if h.enabled && h.current != nil {
+			at := image.Pt(h.x, h.y)
+			heads, boxes = append(heads, h), append(boxes, image.Rectangle{Min: at, Max: at.Add(wlrSize(h.mode()))})
+		}
+	}
+	return heads, boxes
+}
+
+// wlrSize returns the size of the desktop a mode shows in logical pixels.
+func wlrSize(m Mode) image.Point {
+	w, h := m.Size()
+	return image.Pt(int(float64(w)/orOne(m.Scale)), int(float64(h)/orOne(m.Scale)))
+}
+
+// arranges reports whether outputs beside one that changes are the server's to
+// move. Hyprland's are its own, which places them by its configuration.
+func arranges() bool {
+	_, err := hyprSocket()
+	return err != nil
+}
+
+func (wlrDisplays) Places() (map[string]image.Point, error) {
+	if !arranges() {
+		return nil, nil
+	}
+	s, err := open()
+	if err != nil {
+		return nil, err
+	}
+	defer s.conn.Close()
+	heads, boxes := s.boxes()
+	places := map[string]image.Point{}
+	for i, h := range heads {
+		places[h.name] = boxes[i].Min
+	}
+	return places, nil
+}
+
+func (wlrDisplays) Arrange(places map[string]image.Point) error {
+	return retry(func(s *outputs) error {
+		heads, old := s.boxes()
+		ids := make([]string, len(heads))
+		for i, h := range heads {
+			ids[i] = h.name
+		}
+		boxes, moved := moveTo(old, ids, places)
+		if !moved {
+			return nil
+		}
+		return s.configure(nil, nil, Mode{}, moves(heads, old, boxes))
+	})
+}
+
+// moves returns the new places of the heads that boxes moves from old.
+func moves(heads []*head, old, boxes []image.Rectangle) map[*head]image.Point {
+	to := map[*head]image.Point{}
+	for i, h := range heads {
+		if boxes[i].Min != old[i].Min {
+			to[h] = boxes[i].Min
+		}
+	}
+	return to
+}
+
 // apply sets target's mode to ref, or to a custom one of mode's size and
-// refresh without ref, and its scale to mode's, keeping every other output
-// as it is.
+// refresh without ref, and its scale and orientation to mode's, moving the
+// other outputs as its size needs.
 func (s *outputs) apply(target *head, ref *outputMode, mode Mode) error {
+	var to map[*head]image.Point
+	if heads, old := s.boxes(); arranges() && slices.Contains(heads, target) {
+		if mode.Scale <= 0 {
+			mode.Scale = target.scale
+		}
+		to = moves(heads, old, rearrange(old, slices.Index(heads, target), wlrSize(mode)))
+	}
+	if err := s.configure(target, ref, mode, to); err != nil {
+		return fmt.Errorf("display: setting %s to %dx%d@%g turned by %d: %w", target.name, mode.Width, mode.Height, mode.Scale, mode.Transform, err)
+	}
+	return nil
+}
+
+// configure applies target's mode, unless it is nil, and the places to moves
+// outputs to, keeping all else as it is.
+func (s *outputs) configure(target *head, ref *outputMode, mode Mode, to map[*head]image.Point) error {
 	result := -1
 	config := s.conn.NewObject(func(e *wayland.Event) { result = int(e.Opcode) })
 	s.conn.Request(s.manager, managerCreateConfiguration, config, s.serial)
@@ -370,6 +472,9 @@ func (s *outputs) apply(target *head, ref *outputMode, mode Mode) error {
 		}
 		ch := s.conn.NewObject(nil)
 		s.conn.Request(config, configEnableHead, ch, h.id)
+		if p, ok := to[h]; ok {
+			s.conn.Request(ch, configHeadSetPosition, int32(p.X), int32(p.Y))
+		}
 		if h != target {
 			continue
 		}
@@ -380,6 +485,9 @@ func (s *outputs) apply(target *head, ref *outputMode, mode Mode) error {
 		}
 		if mode.Scale > 0 {
 			s.conn.Request(ch, configHeadSetScale, wayland.Fixed(mode.Scale))
+		}
+		if int32(mode.Transform) != h.transform {
+			s.conn.Request(ch, configHeadSetTransform, int32(mode.Transform))
 		}
 	}
 	s.conn.Request(config, configApply)
@@ -398,7 +506,7 @@ func (s *outputs) apply(target *head, ref *outputMode, mode Mode) error {
 	case configCancelled:
 		return errCancelled
 	}
-	return fmt.Errorf("display: the compositor failed to set %s to %dx%d@%g", target.name, mode.Width, mode.Height, mode.Scale)
+	return errors.New("display: the compositor refused the configuration")
 }
 
 // nudge moves the pointer a pixel and back until stop is called. Hyprland

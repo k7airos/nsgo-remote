@@ -328,7 +328,7 @@ func (s *session) kick() {
 	}
 	b := s.buf
 	s.busy = true
-	s.copy.Capture(b, func(_ time.Time, reason int, ok bool) {
+	s.copy.Capture(b, func(_ time.Time, transform int32, reason int, ok bool) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		s.busy = false
@@ -338,7 +338,12 @@ func (s *session) kick() {
 		switch {
 		case ok:
 			s.failures = 0
-			shape, opaque := shapeOf(b.Data, b.Width, b.Height, b.Stride, b.Format)
+			data, width, height, stride := b.Data, b.Width, b.Height, b.Stride
+			if transform != 0 {
+				data, width, height = b.Upright(nil, transform)
+				stride = width * 4
+			}
+			shape, opaque := shapeOf(data, width, height, stride, b.Format)
 			s.clear = !opaque
 			if s.clear && s.inside && s.screencopy != 0 {
 				// The shape stays as it was until painting finds it.
@@ -466,6 +471,11 @@ func (s *session) paint() {
 					width: with.b.Width, height: with.b.Height, stride: with.b.Stride,
 					bgra:    with.b.Format == wayland.FormatXRGB8888 || with.b.Format == wayland.FormatARGB8888,
 					yInvert: with.yInvert,
+				}
+				if t := s.conn.ScreencopyTransform(s.output, with.b); t != 0 && !p.yInvert {
+					p.with, p.width, p.height = with.b.Upright(nil, t)
+					p.without, _, _ = without.b.Upright(nil, t)
+					p.stride = p.width * 4
 				}
 				pixels, shows := p.cursorAt(s.x-s.hotX, s.y-s.hotY, con.Width, con.Height)
 				s.shape = &server.CursorShape{Width: con.Width, Height: con.Height, Pixels: pixels}

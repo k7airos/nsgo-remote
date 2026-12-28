@@ -54,11 +54,15 @@ func (c *client) randr(minor byte, b []byte) {
 			return
 		}
 		w, h := s.crtcSize(o)
+		rotations := o.Rotations
+		if rotations == 0 {
+			rotations = 0x3F
+		}
 		var outputs []uint32
 		if o.Mode != 0 {
 			outputs = []uint32{o.ID}
 		}
-		c.reply(0, x11.Body(s.time, int16(o.X), int16(o.Y), uint16(w), uint16(h), o.Mode, uint16(1), uint16(1),
+		c.reply(0, x11.Body(s.time, int16(o.X), int16(o.Y), uint16(w), uint16(h), o.Mode, max(o.Rotation, 1), rotations,
 			uint16(len(outputs)), uint16(1), outputs, []uint32{o.ID}))
 	case 21: // SetCrtcConfig
 		o := s.output(u32(b, 0))
@@ -70,24 +74,28 @@ func (c *client) randr(minor byte, b []byte) {
 			c.reply(1, x11.Body(s.time))
 			return
 		}
-		x, y, mode := i16(b, 12), i16(b, 14), u32(b, 16)
+		x, y, mode, rotation := i16(b, 12), i16(b, 14), u32(b, 16), uint16(u16(b, 20))
 		if mode != 0 {
 			m, ok := s.mode(mode)
 			if !ok {
 				c.fail(2, randrMajor, minor, mode)
 				return
 			}
-			if x+m.Width > s.Width || y+m.Height > s.Height {
+			mw, mh := m.Width, m.Height
+			if rotation&(2|8) != 0 {
+				mw, mh = mh, mw
+			}
+			if x+mw > s.Width || y+mh > s.Height {
 				c.fail(8, randrMajor, minor, 0)
 				return
 			}
 		}
-		o.X, o.Y, o.Mode = x, y, mode
+		o.X, o.Y, o.Mode, o.Rotation = x, y, mode, rotation
 		s.time += 10
 		w, h := s.crtcSize(o)
 		for _, cl := range s.clients {
 			if cl.randrMask&2 != 0 {
-				cl.event(RandREvent+1, 0, x11.Body(s.time, uint32(Root), o.Crtc, mode, uint16(1), uint16(0),
+				cl.event(RandREvent+1, 0, x11.Body(s.time, uint32(Root), o.Crtc, mode, rotation, uint16(0),
 					int16(x), int16(y), uint16(w), uint16(h)))
 			}
 		}

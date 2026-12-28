@@ -5,14 +5,17 @@ package capture
 import (
 	"context"
 	"encoding/binary"
+	"maps"
 	"net"
 	"os"
+	"slices"
 	"sync"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/nsgo-dev/nsgo-media/codec"
+	"github.com/nsgo-dev/nsgo-remote/internal/display"
 	"github.com/nsgo-dev/nsgo-remote/internal/wayland"
 )
 
@@ -452,6 +455,65 @@ func waitFor(t *testing.T, ok func() bool) {
 	for deadline := time.Now().Add(5 * time.Second); !ok(); time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("timed out")
+		}
+	}
+}
+
+// TestSwayScreencopyTurned has wlr-screencopy take the same picture as
+// ext-image-copy-capture of an output turned each way there is.
+func TestSwayScreencopyTurned(t *testing.T) {
+	if os.Getenv("NSGO_REMOTE_SWAY") == "" {
+		t.Skip("set NSGO_REMOTE_SWAY=1 to turn the output of this Sway session")
+	}
+	modes, err := display.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	all, err := modes.Modes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := slices.Sorted(maps.Keys(all))[0]
+	own := all[id]
+	t.Cleanup(func() { modes.Set(id, own) })
+	for transform := range 8 {
+		m := own
+		m.Transform = transform
+		if err := modes.Set(id, m); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(500 * time.Millisecond)
+		take := func(screencopy bool) (int, int, []byte) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			c := &wlCapturer{screencopy: screencopy, output: id, connect: wayland.Connect}
+			defer c.stop()
+			f, err := c.Next(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.(*Frame).Done()
+			fr := f.(*Frame)
+			var data []byte
+			for y := range fr.Height {
+				data = append(data, fr.Data[y*fr.Stride:y*fr.Stride+fr.Width*4]...)
+			}
+			return fr.Width, fr.Height, data
+		}
+		w, h, ext := take(false)
+		sw, sh, wlr := take(true)
+		wantW, wantH := m.Size()
+		if w != wantW&^1 || h != wantH&^1 || sw != w || sh != h {
+			t.Fatalf("turned by %d the pictures are %dx%d and %dx%d, want %dx%d", transform, w, h, sw, sh, wantW, wantH)
+		}
+		differ := 0
+		for i := range ext {
+			if i%4 != 3 && ext[i] != wlr[i] {
+				differ++
+			}
+		}
+		if differ > len(ext)/1000 {
+			t.Errorf("turned by %d the pictures differ in %d of %d bytes", transform, differ, len(ext))
 		}
 	}
 }

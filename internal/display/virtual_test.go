@@ -104,8 +104,8 @@ func TestFixed(t *testing.T) {
 	if !j.Fixed("left") {
 		t.Error("a display with one mode is not fixed")
 	}
-	one := []Mode{{1920, 1080, 1, 60}, {1920, 1080, 1, 50}}
-	if !sameSize(one) || !sameSize(nil) || sameSize(append(one, Mode{1920, 1080, 2, 60})) || sameSize(physicalModes) {
+	one := []Mode{{1920, 1080, 1, 60, 0}, {1920, 1080, 1, 50, 0}}
+	if !sameSize(one) || !sameSize(nil) || sameSize(append(one, Mode{1920, 1080, 2, 60, 0})) || sameSize(physicalModes) {
 		t.Error("sameSize takes modes that differ for one, or refresh rates for modes")
 	}
 }

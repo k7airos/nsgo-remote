@@ -39,11 +39,12 @@ Platform backends require testing on a real desktop. These tests type into windo
 | macOS | `NSGO_REMOTE_MACOS=1 go test -p 1 ./host ./internal/... -run Mac` |
 | Windows 11 (desktop session) | `set NSGO_REMOTE_WINDOWS=1&& go test -p 1 ./host ./client ./internal/... -run Windows` |
 | Hyprland (`foot` installed) | `NSGO_REMOTE_LINUX=1 go test -p 1 ./host ./client ./internal/... -run Linux` |
+| Sway (one output, may be headless) | `NSGO_REMOTE_SWAY=1 go test -p 1 ./host ./internal/... -run Sway` |
 | X11 (`DISPLAY` set) | `NSGO_REMOTE_X11=1 go test -p 1 ./host ./internal/... -run X11` |
 | GNOME or KDE (`foot` installed) | `NSGO_REMOTE_PORTAL=1 go test -p 1 ./host -run Portal` |
 
 - **GNOME / KDE:** Confirm the portal permission dialog once.
-- **X11:** Run against a real Xorg server or the Xorg dummy driver (Xvfb cannot change display modes).
+- **X11:** Run against a real Xorg server or the Xorg dummy driver (Xvfb cannot change display modes, and the dummy driver cannot turn the display).
 - **Windows:** Run elevated to exercise the optional [Windows HID Driver](windows-hid.md).
 
 To test the app end to end against a running server, set `NSGO_REMOTE_ADDRESS` to the server's `host:port` and run from `app/`:

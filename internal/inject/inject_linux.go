@@ -2,6 +2,7 @@ package inject
 
 import (
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -401,18 +402,41 @@ func keysym(r rune) string {
 func (in *wlInjector) Pointer(x, y int, pressed server.Buttons) {
 	x, y = in.place(x, y)
 	in.mu.Lock()
-	w, h := 0, 0
+	w, h, transform := 0, 0, int32(0)
 	if in.output != nil {
 		w, h = in.output.size()
+		if in.vpVersion >= 2 { // else no output holds the pointer
+			transform = in.output.transform
+		}
 	}
 	in.mu.Unlock()
 	if w > 0 && h > 0 {
 		x, y = max(0, min(x, w-1)), max(0, min(y, h-1))
+		if transform != 0 && !hyprland() {
+			x, y, w, h = unturned(transform, x, y, w, h)
+		}
 		in.conn.Request(in.pointer, vpMotionAbsolute, in.time(), uint32(x), uint32(y), uint32(w), uint32(h))
 	}
 	in.buttonChanges(pressed)
 	in.conn.Request(in.pointer, vpFrame)
 }
+
+// unturned returns the point x, y of a turned output's w × h desktop, and the
+// size it is in, as wlroots takes them of a pointer over the output: it takes
+// the pointer for a device fixed to the panel and turns its positions itself.
+func unturned(transform int32, x, y, w, h int) (rx, ry, rw, rh int) {
+	rw, rh = w, h
+	if transform%2 != 0 {
+		rw, rh = h, w
+	}
+	// Points count a panel's far edge, one past the last pixel Unturned does.
+	rx, ry = wayland.Unturned(transform, x, y, rw+1, rh+1)
+	return rx, ry, rw, rh
+}
+
+// hyprland reports whether the compositor is Hyprland, which takes a pointer's
+// positions as the user sees the output.
+func hyprland() bool { return os.Getenv("HYPRLAND_INSTANCE_SIGNATURE") != "" }
 
 // NewShown returns the injector as New does, placing the pointer on what
 // sel shows.

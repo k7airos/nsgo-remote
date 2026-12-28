@@ -90,7 +90,7 @@ func TestX11FollowsLogicalSize(t *testing.T) {
 		if _, err := conn.Geometry(conn.Screen.Root); err != nil { // the server took the change
 			t.Fatal(err)
 		}
-		if err := d.Follow("", 2560, 1440, 2); err != nil {
+		if err := d.Follow("", nil, 2560, 1440, 2); err != nil {
 			t.Fatal(err)
 		}
 		s.Lock()
@@ -115,6 +115,74 @@ func TestResourceScale(t *testing.T) {
 	} {
 		if got := resourceScale(resources); got != want {
 			t.Errorf("resources %q give scale %g, want %g", resources, got, want)
+		}
+	}
+}
+
+// An upright view turns the output, moving the one beside it, and the journal
+// restores both.
+func TestX11Turns(t *testing.T) {
+	for _, own := range []uint16{1, 4, 1 | 16} {
+		s := x11test.New(t)
+		s.Width = 1920 + 1280
+		s.Outputs[0].Rotation = own
+		s.Outputs = append(s.Outputs, &x11test.Output{ID: 0x41, Name: "DP-2", Modes: []uint32{0x51}, Crtc: 0x31, X: 1920, Mode: 0x51})
+		d := xDisplays{connect: s.Connect}
+		path := filepath.Join(t.TempDir(), "journal.json")
+		j := NewJournal(path, d)
+		check := func(what string, rotation uint16, mode uint32, x, w, h int) {
+			t.Helper()
+			s.Lock()
+			defer s.Unlock()
+			o, side := s.Outputs[0], s.Outputs[1]
+			if o.Rotation != rotation || o.Mode != mode || side.X != x || side.Mode != 0x51 || s.Width != w || s.Height != h {
+				t.Errorf("own %d, %s: rotation %d, mode %#x, the other at %d, on a %dx%d screen", own, what, o.Rotation, o.Mode, side.X, s.Width, s.Height)
+			}
+		}
+		turned := own&^15 | own&15<<1
+		for range 2 {
+			if err := j.FollowDisplay("DP-1", 1080, 1920, 1); err != nil {
+				t.Fatal(err)
+			}
+			check("upright", turned, 0x50, 1080, 1080+1280, 1920)
+			if err := j.FollowDisplay("DP-1", 1280, 720, 1); err != nil {
+				t.Fatal(err)
+			}
+			check("wide", own, 0x51, 1280, 2560, 720)
+		}
+		if err := j.FollowDisplay("DP-1", 1440, 2560, 1); err != nil {
+			t.Fatal(err)
+		}
+		check("large", turned, 0x52, 1440, 1440+1280, 2560)
+		if err := NewJournal(path, d).Restore(); err != nil {
+			t.Fatal(err)
+		}
+		check("restored", own, 0x50, 1920, 3200, 1080)
+	}
+}
+
+// A CRTC that takes no rotation keeps its orientation.
+func TestX11CannotTurn(t *testing.T) {
+	s := x11test.New(t)
+	s.Outputs[0].Rotations = 1
+	s.Outputs[0].Modes = []uint32{0x50}
+	d := xDisplays{connect: s.Connect}
+	if !d.Fixed("") {
+		t.Error("an output of one mode that cannot turn is not fixed")
+	}
+	if err := d.Follow("", nil, 1080, 1920, 1); err != nil || s.Outputs[0].Rotation > 1 {
+		t.Errorf("following turned it: %v", err)
+	}
+	s.Outputs[0].Rotations = 0
+	if d.Fixed("") {
+		t.Error("an output that turns is fixed")
+	}
+}
+
+func TestXTransform(t *testing.T) {
+	for _, r := range []uint16{1, 2, 4, 8, 17, 18, 34, 56} {
+		if got := xRotation(xTransform(r)); got != r {
+			t.Errorf("rotation %d comes back as %d", r, got)
 		}
 	}
 }

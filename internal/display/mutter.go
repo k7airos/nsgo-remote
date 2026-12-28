@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image"
 	"math"
 	"slices"
 	"sync"
@@ -211,7 +212,7 @@ func (m mutterDisplays) Modes() (map[string]Mode, error) {
 	for _, lm := range st.logical {
 		for _, c := range lm.monitors {
 			if mon := st.monitors[c]; mon != nil && mon.current != nil {
-				modes[c] = mon.current.mode(lm.scale)
+				modes[c] = lm.mode(mon)
 			}
 		}
 	}
@@ -220,6 +221,13 @@ func (m mutterDisplays) Modes() (map[string]Mode, error) {
 
 func (md *mutterMode) mode(scale float64) Mode {
 	return Mode{Width: md.width, Height: md.height, Scale: scale, Refresh: md.refresh}
+}
+
+// mode returns the current mode of mon, one of lm's.
+func (lm *mutterLogical) mode(mon *mutterMonitor) Mode {
+	m := mon.current.mode(lm.scale)
+	m.Transform = int(lm.transform)
+	return m
 }
 
 // primary returns the primary logical monitor and its first monitor.
@@ -243,24 +251,42 @@ func (st *mutterState) primary() (*mutterLogical, *mutterMonitor) {
 	return pick, mon
 }
 
-// Follow sets monitor id's mode and scale, the primary monitor's for "", to
-// those closest to the view's logical size.
-func (m mutterDisplays) Follow(id string, width, height int, scale float64) error {
-	st, err := m.state()
-	if err != nil {
-		return err
+// Follow sets monitor id's mode, scale and orientation, the primary monitor's
+// for "", to those closest to the view's logical size.
+func (m mutterDisplays) Follow(id string, own map[string]Mode, width, height int, scale float64) error {
+	return orUnturned(func(turn bool) (bool, error) {
+		st, err := m.state()
+		if err != nil {
+			return false, err
+		}
+		lm, mon := st.monitor(id)
+		if mon == nil || mon.current == nil {
+			return false, fmt.Errorf("display: no monitor %q is on", id)
+		}
+		current := lm.mode(mon)
+		transform := ownTransform(own, mon.connector, current.Transform)
+		modes, refs := mutterCandidates(st.shared(lm, mon), lm.scale, scale)
+		modes, refs = oriented(modes, refs, transform, turn)
+		i := ClosestLogical(modes, current, transform, width, height, scale)
+		if i < 0 || modes[i] == current {
+			return false, nil
+		}
+		return modes[i].Transform != transform, m.apply(st, lm, refs[i], modes[i].Scale, uint32(modes[i].Transform))
+	})
+}
+
+// shared returns the modes of mon every monitor mirroring it on lm has too.
+func (st *mutterState) shared(lm *mutterLogical, mon *mutterMonitor) []mutterMode {
+	var modes []mutterMode
+	for _, md := range mon.modes {
+		if !slices.ContainsFunc(lm.monitors, func(c string) bool {
+			o := st.monitors[c]
+			return o != nil && !slices.ContainsFunc(o.modes, func(om mutterMode) bool { return om.width == md.width && om.height == md.height })
+		}) {
+			modes = append(modes, md)
+		}
 	}
-	lm, mon := st.monitor(id)
-	if mon == nil || mon.current == nil {
-		return fmt.Errorf("display: no monitor %q is on", id)
-	}
-	current := mon.current.mode(lm.scale)
-	modes, refs := mutterCandidates(mon.modes, lm.scale, scale)
-	i := ClosestLogical(modes, current, width, height, scale)
-	if i < 0 || modes[i] == current {
-		return nil
-	}
-	return m.apply(st, lm, refs[i], modes[i].Scale)
+	return modes
 }
 
 func (m mutterDisplays) Fixed(id string) bool {
@@ -268,16 +294,17 @@ func (m mutterDisplays) Fixed(id string) bool {
 	if err != nil {
 		return false
 	}
-	_, mon := st.monitor(id)
+	lm, mon := st.monitor(id)
 	if mon == nil {
 		return false
 	}
 	var modes []Mode
-	for i := range mon.modes {
-		for _, s := range mon.modes[i].scales {
-			modes = append(modes, mon.modes[i].mode(s))
+	for _, md := range st.shared(lm, mon) {
+		for _, s := range md.scales {
+			modes = append(modes, md.mode(s))
 		}
 	}
+	modes, _ = oriented(modes, modes, int(lm.transform), true)
 	return sameSize(modes)
 }
 
@@ -353,30 +380,83 @@ func (m mutterDisplays) Set(id string, mode Mode) error {
 	if scale <= 0 {
 		scale = lm.scale
 	}
-	if scale = nearestScale(ref.scales, scale); ref == mon.current && scale == lm.scale {
+	transform := uint32(mode.Transform)
+	if scale = nearestScale(ref.scales, scale); ref == mon.current && scale == lm.scale && transform == lm.transform {
 		return nil
 	}
-	return m.apply(st, lm, ref, scale)
+	return m.apply(st, lm, ref, scale, transform)
 }
 
-// apply sets target's monitors to mode md at scale, keeping every other
-// logical monitor's mode, and moving those right of or below target by
-// how much it grew, so they stay adjacent.
-func (m mutterDisplays) apply(st *mutterState, target *mutterLogical, md *mutterMode, scale float64) error {
-	oldW, oldH := st.size(target, st.monitors[target.monitors[0]].current, target.scale)
-	newW, newH := st.size(target, md, scale)
-	var logical []any
+// boxes returns the logical monitors' places in the layout.
+func (st *mutterState) boxes() []image.Rectangle {
+	boxes := make([]image.Rectangle, len(st.logical))
+	for i, lm := range st.logical {
+		at := image.Pt(lm.x, lm.y)
+		boxes[i] = image.Rectangle{Min: at, Max: at}
+		if len(lm.monitors) > 0 {
+			if mon := st.monitors[lm.monitors[0]]; mon != nil && mon.current != nil {
+				boxes[i].Max = at.Add(st.size(mon.current, lm.scale, lm.transform))
+			}
+		}
+	}
+	return boxes
+}
+
+// Places returns where each monitor lies, those of one logical monitor at the
+// same place.
+func (m mutterDisplays) Places() (map[string]image.Point, error) {
+	st, err := m.state()
+	if err != nil {
+		return nil, err
+	}
+	places := map[string]image.Point{}
 	for _, lm := range st.logical {
-		x, y, s := lm.x, lm.y, lm.scale
-		if lm == target {
-			s = scale
-		} else {
-			if x >= target.x+oldW {
-				x += newW - oldW
-			}
-			if y >= target.y+oldH {
-				y += newH - oldH
-			}
+		for _, c := range lm.monitors {
+			places[c] = image.Pt(lm.x, lm.y)
+		}
+	}
+	return places, nil
+}
+
+func (m mutterDisplays) Arrange(places map[string]image.Point) error {
+	st, err := m.state()
+	if err != nil {
+		return err
+	}
+	ids := make([]string, len(st.logical))
+	for i, lm := range st.logical {
+		if len(lm.monitors) > 0 {
+			ids[i] = lm.monitors[0]
+		}
+	}
+	boxes, moved := moveTo(st.boxes(), ids, places)
+	if !moved {
+		return nil
+	}
+	return m.send(st, boxes, nil, nil)
+}
+
+// apply sets target's monitors to mode md at scale, turned by transform,
+// keeping every other logical monitor's mode and moving them as target's size
+// needs.
+func (m mutterDisplays) apply(st *mutterState, target *mutterLogical, md *mutterMode, scale float64, transform uint32) error {
+	boxes := rearrange(st.boxes(), slices.Index(st.logical, target), st.size(md, scale, transform))
+	to := *target
+	to.scale, to.transform = scale, transform
+	if err := m.send(st, boxes, &to, md); err != nil {
+		return fmt.Errorf("display: setting %s to %dx%d@%g turned by %d: %w", target.monitors[0], md.width, md.height, scale, transform, err)
+	}
+	return nil
+}
+
+// send applies the logical monitors at boxes' places, the one that shows to's
+// monitors, if any, as to and at mode md.
+func (m mutterDisplays) send(st *mutterState, boxes []image.Rectangle, to *mutterLogical, md *mutterMode) error {
+	var logical []any
+	for i, lm := range st.logical {
+		target := to != nil && slices.Equal(lm.monitors, to.monitors)
+		if target {
+			lm = to
 		}
 		var monitors []any
 		for _, c := range lm.monitors {
@@ -385,7 +465,7 @@ func (m mutterDisplays) apply(st *mutterState, target *mutterLogical, md *mutter
 				continue
 			}
 			id := mon.current.id
-			if lm == target {
+			if target {
 				// Mirrored monitors take a mode of the same size, at the
 				// closest refresh rate.
 				id = ""
@@ -401,7 +481,7 @@ func (m mutterDisplays) apply(st *mutterState, target *mutterLogical, md *mutter
 			}
 			monitors = append(monitors, []any{c, id, map[string]any{}})
 		}
-		logical = append(logical, []any{int32(x), int32(y), s, lm.transform, lm.primary, monitors})
+		logical = append(logical, []any{int32(boxes[i].Min.X), int32(boxes[i].Min.Y), lm.scale, lm.transform, lm.primary, monitors})
 	}
 	props := map[string]any{}
 	if st.setLayout {
@@ -413,22 +493,20 @@ func (m mutterDisplays) apply(st *mutterState, target *mutterLogical, md *mutter
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), mutterTimeout)
 	defer cancel()
-	if _, err := conn.Call(ctx, mutterBus, mutterPath, mutterIface, "ApplyMonitorsConfig", "uua(iiduba(ssa{sv}))a{sv}",
-		st.serial, uint32(mutterTemporary), logical, props); err != nil {
-		return fmt.Errorf("display: setting %s to %dx%d@%g: %w", target.monitors[0], md.width, md.height, scale, err)
-	}
-	return nil
+	_, err = conn.Call(ctx, mutterBus, mutterPath, mutterIface, "ApplyMonitorsConfig", "uua(iiduba(ssa{sv}))a{sv}",
+		st.serial, uint32(mutterTemporary), logical, props)
+	return err
 }
 
 // size returns a logical monitor's size in the layout's units with mode md
-// at scale.
-func (st *mutterState) size(lm *mutterLogical, md *mutterMode, scale float64) (int, int) {
+// at scale, turned by transform.
+func (st *mutterState) size(md *mutterMode, scale float64, transform uint32) image.Point {
 	w, h := float64(md.width), float64(md.height)
-	if lm.transform%2 == 1 { // rotated by 90 or 270 degrees
+	if sideways(int(transform)) {
 		w, h = h, w
 	}
 	if st.layout == mutterLayoutLogical && scale > 0 {
 		w, h = w/scale, h/scale
 	}
-	return int(math.Round(w)), int(math.Round(h))
+	return image.Pt(int(math.Round(w)), int(math.Round(h)))
 }

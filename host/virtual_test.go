@@ -82,14 +82,14 @@ func (d *virtualDesk) update(f func(*virtualState) error) error {
 
 func (d *virtualDesk) Modes() (map[string]display.Mode, error) { return d.state().Modes, nil }
 
-func (d *virtualDesk) Follow(id string, w, h int, scale float64) error {
+func (d *virtualDesk) Follow(id string, _ map[string]display.Mode, w, h int, scale float64) error {
 	return d.update(func(s *virtualState) error {
 		cur, ok := s.Modes[id]
 		if !ok {
 			return fmt.Errorf("no display %s", id)
 		}
 		offers := virtualDeskOffers[id]
-		if i := display.Closest(offers, cur, w, h, scale); i >= 0 {
+		if i := display.Closest(offers, cur, 0, w, h, scale); i >= 0 {
 			s.Modes[id] = offers[i]
 		}
 		return nil

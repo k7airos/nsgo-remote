@@ -47,7 +47,7 @@ func TestWinModes(t *testing.T) {
 		}
 		list, _ := a.modes(cur)
 		t.Logf("%s (primary %v) is %+v, of %d modes", a.id, a.primary, modes[a.id], len(list))
-		if i := Closest(list, modeOf(cur), int(cur.width), int(cur.height), 0); i < 0 || list[i] != modeOf(cur) {
+		if i := Closest(list, modeOf(cur), 0, int(cur.width), int(cur.height), 0); i < 0 || list[i] != modeOf(cur) {
 			t.Errorf("the current mode %+v is not the closest to itself among %v", modeOf(cur), list)
 		}
 		if m := modes[a.id]; m.Scale < 1 {

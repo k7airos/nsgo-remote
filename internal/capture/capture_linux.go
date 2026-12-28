@@ -183,8 +183,10 @@ type stream struct {
 	free     []*wayland.Buffer
 	held     int
 	inflight *wayland.Buffer
-	busy     bool
-	newest   *Frame
+	// upright are free buffers for the pictures of a turned output.
+	upright [][]byte
+	busy    bool
+	newest  *Frame
 	// newestBuf is the buffer of newest.
 	newestBuf *wayland.Buffer
 	last      time.Time
@@ -394,14 +396,14 @@ func (s *stream) captureExt() {
 		return
 	}
 	s.busy, s.inflight = true, b
-	s.session.Capture(b, func(at time.Time, reason int, ok bool) {
+	s.session.Capture(b, func(at time.Time, transform int32, reason int, ok bool) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if !s.captured(b) {
 			return
 		}
 		if ok {
-			s.deliver(b, at, false)
+			s.deliver(b, at, transform, false)
 			return
 		}
 		s.reuse(b)
@@ -484,7 +486,7 @@ func (s *stream) captureWlr() {
 			defer s.mu.Unlock()
 			if s.captured(b) {
 				s.first = false
-				s.deliver(b, wayland.Monotonic(uint64(hi)<<32|uint64(lo), nsec), yInvert)
+				s.deliver(b, wayland.Monotonic(uint64(hi)<<32|uint64(lo), nsec), s.conn.ScreencopyTransform(s.output, b), yInvert)
 			}
 		case scFrameFailed:
 			s.conn.Request(frame, scFrameDestroy)
@@ -521,9 +523,9 @@ func (s *stream) captured(b *wayland.Buffer) bool {
 	return true
 }
 
-// deliver makes b's image the newest frame, in place of one Next has not
-// taken, and starts the next capture. s.mu is held.
-func (s *stream) deliver(b *wayland.Buffer, at time.Time, yInvert bool) {
+// deliver makes b's image, turned upright from transform, the newest frame, in
+// place of one Next has not taken, and starts the next capture. s.mu is held.
+func (s *stream) deliver(b *wayland.Buffer, at time.Time, transform int32, yInvert bool) {
 	s.failures = 0
 	if b.Format == wayland.FormatXBGR8888 || b.Format == wayland.FormatABGR8888 {
 		SwapRB(b.Data, b.Width, b.Height, b.Stride)
@@ -538,14 +540,26 @@ func (s *stream) deliver(b *wayland.Buffer, at time.Time, yInvert bool) {
 			s.reuse(s.newestBuf)
 		}
 	}
+	data, width, height, stride := b.Data, b.Width, b.Height, b.Stride
+	if transform != 0 {
+		var spare []byte
+		if n := len(s.upright); n > 0 {
+			spare, s.upright = s.upright[n-1], s.upright[:n-1]
+		}
+		data, width, height = b.Upright(spare, transform)
+		stride = width * 4
+	}
 	f := NewFrame(codec.Frame{
 		Format: codec.BGRA,
 		// The encoder takes even sizes.
-		Width: b.Width &^ 1, Height: b.Height &^ 1,
-		Data: b.Data, Stride: b.Stride,
+		Width: width &^ 1, Height: height &^ 1,
+		Data: data, Stride: stride,
 	}, at, func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
+		if transform != 0 {
+			s.upright = append(s.upright, data)
+		}
 		s.held--
 		s.reuse(b)
 		s.kick()

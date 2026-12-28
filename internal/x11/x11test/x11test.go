@@ -73,6 +73,9 @@ type Output struct {
 	// The CRTC's place and mode, 0 when off.
 	X, Y int
 	Mode uint32
+	// Rotation is the CRTC's, 0 for none, and Rotations those it can take,
+	// 0 for all.
+	Rotation, Rotations uint16
 }
 
 // Server is a fake X server. Its fields may change between tests' steps
@@ -292,6 +295,9 @@ func (s *Server) crtcSize(o *Output) (int, int) {
 	m, ok := s.mode(o.Mode)
 	if !ok {
 		return 0, 0
+	}
+	if o.Rotation&(2|8) != 0 {
+		return m.Height, m.Width
 	}
 	return m.Width, m.Height
 }

@@ -65,7 +65,7 @@ NSGo Media owns the FFmpeg binding, the libraries' builds and their packaging.
 
 **Stream.** One capture runs while any client is connected and feeds one encoder per codec in use. Each client's queue replaces a waiting picture with the newest, so a slow client delays neither capture nor the others. The server keeps the last frame, so a client that joins or misses a picture while the screen is still gets it at once. When a link falls behind, the server lowers the bit rate, then the frame rate, and raises them again once it clears.
 
-**Follow.** The controlling client sends its view's size, and the server gives the display shown the closest mode, or a [virtual display](docs/architecture/display.md#virtual-displays) of that size. Each picture carries its own size, so the client needs no notice of the change.
+**Follow.** The controlling client sends its view's size, and the server gives the display shown the closest mode, [turned](docs/architecture/display.md#turning-the-display) where that fits far better, or a [virtual display](docs/architecture/display.md#virtual-displays) of that size. Each picture carries its own size, so the client needs no notice of the change.
 
 **Control.** Keys travel as physical keys and text as characters, so neither end needs the other's layout. On GNOME, an IBus engine stands in for the user's own while text needs it, and characters no field takes are left out, never typed as other keys. The pointer travels as a position in the picture, or as raw motion while a game hides the cursor. The client draws the cursor itself, so it moves without waiting for a picture.
 
@@ -88,11 +88,12 @@ What a fake cannot show runs on a real desktop. These tests type into windows, c
 | macOS | `NSGO_REMOTE_MACOS=1 go test -p 1 ./host ./internal/... -run Mac` |
 | Windows 11, in the desktop's session | `set NSGO_REMOTE_WINDOWS=1&& go test -p 1 ./host ./client ./internal/... -run Windows` |
 | Hyprland, with foot installed | `NSGO_REMOTE_LINUX=1 go test -p 1 ./host ./client ./internal/... -run Linux` |
+| Sway, which may be headless, with one output | `NSGO_REMOTE_SWAY=1 go test -p 1 ./host ./internal/... -run Sway` |
 | X11, on the display `DISPLAY` names | `NSGO_REMOTE_X11=1 go test -p 1 ./host ./internal/... -run X11` |
 | GNOME or KDE, with foot installed | `NSGO_REMOTE_PORTAL=1 go test -p 1 ./host -run Portal` |
 
 - Set `NSGO_MEDIA_FFMPEG` to the folder of [NSGo Media's FFmpeg](https://nsgo.dev/media/docs/core/ffmpeg/) where the system has none it can load.
-- On GNOME and KDE, confirm the portal's dialog once. Xvfb cannot change modes, so test X11 on a real Xorg or its dummy driver.
+- On GNOME and KDE, confirm the portal's dialog once. Xvfb cannot change modes, so test X11 on a real Xorg or its dummy driver, which cannot turn the display.
 - Run the Windows tests elevated to inject through the [HID driver](docs/architecture/winhid.md#install-and-build).
 
 To test the app against a running server, set `NSGO_REMOTE_ADDRESS` to its address and run `go tool nsgo test -run TestRemote` in `app`. With `-target ios_simulator`, it types and taps too; pass that variable through `-env`, and `NSGO_MEDIA_FFMPEG` naming the unpacked simulator frameworks. [Performance](docs/architecture/performance.md) says how to measure latency and drawing.

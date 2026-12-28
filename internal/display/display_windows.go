@@ -26,6 +26,8 @@ const (
 	defaultToNearest                 = 0x2
 	effectiveDPI                     = 0
 
+	fieldOrientation, testSettings = 0x80, 0x2 // DM_DISPLAYORIENTATION, CDS_TEST
+
 	fieldBitsPerPel, fieldWidth, fieldHeight, fieldFrequency = 0x40000, 0x80000, 0x100000, 0x400000
 )
 
@@ -121,8 +123,9 @@ func (a adapter) current() (devMode, bool) {
 	return dm, r != 0
 }
 
-// modes returns the adapter's progressive modes at its current color depth
-// and orientation, one of each size and refresh rate.
+// modes returns the adapter's progressive modes at its current color depth,
+// one of each size and refresh rate, which Windows lists as they are at its
+// current orientation.
 func (a adapter) modes(cur devMode) ([]Mode, []devMode) {
 	var modes []Mode
 	var dms []devMode
@@ -141,8 +144,47 @@ func (a adapter) modes(cur devMode) ([]Mode, []devMode) {
 	}
 }
 
+// modeOf returns dm's mode, whose size Windows gives as its orientation, a
+// count of quarter turns, turns it.
 func modeOf(dm devMode) Mode {
-	return Mode{Width: int(dm.width), Height: int(dm.height), Refresh: float64(dm.frequency)}
+	m := Mode{Width: int(dm.width), Height: int(dm.height), Refresh: float64(dm.frequency), Transform: int(dm.orientation)}
+	m.Width, m.Height = m.Size()
+	return m
+}
+
+// Current returns the mode of GDI device, the primary display's for "".
+func Current(device string) (Mode, bool) {
+	var a adapter
+	if device != "" {
+		name, err := syscall.UTF16PtrFromString(device)
+		if err != nil {
+			return Mode{}, false
+		}
+		a.name = name
+	}
+	dm, ok := a.current()
+	return modeOf(dm), ok
+}
+
+// turned returns dm at orientation transform.
+func turned(dm devMode, transform int) devMode {
+	if sideways(transform) != sideways(int(dm.orientation)) {
+		dm.width, dm.height = dm.height, dm.width
+	}
+	dm.orientation = uint32(transform)
+	return dm
+}
+
+// oriented returns the adapter's modes at orientation own, and those a quarter
+// turn from it where turn is set and the driver can turn the display.
+func (a adapter) oriented(cur devMode, own int, turn bool) ([]Mode, []devMode) {
+	modes, dms := a.modes(cur)
+	turn = turn && change(a, turned(cur, quarter(own)), testSettings) == nil
+	modes, dms = oriented(modes, dms, own, turn)
+	for i := range dms {
+		dms[i] = turned(dms[i], modes[i].Transform)
+	}
+	return modes, dms
 }
 
 // scale returns the scale Windows gives the monitor at the mode's position.
@@ -200,22 +242,26 @@ func List() ([]Info, error) {
 	return list, nil
 }
 
-// Follow sets display id's mode, the primary display's for "".
-func (winDisplays) Follow(id string, width, height int, clientScale float64) error {
+// Follow sets display id's mode and orientation, the primary display's for "".
+func (winDisplays) Follow(id string, own map[string]Mode, width, height int, clientScale float64) error {
 	for _, a := range adapters() {
 		if id == "" && !a.primary || id != "" && a.id != id {
 			continue
 		}
-		cur, ok := a.current()
-		if !ok {
-			return fmt.Errorf("display: %s has no mode", a.id)
-		}
-		modes, dms := a.modes(cur)
-		i := ClosestAt(modes, modeOf(cur), width, height, clientScale, scale(cur))
-		if i < 0 || modes[i] == modeOf(cur) {
-			return nil
-		}
-		return set(a, dms[i])
+		return orUnturned(func(turn bool) (bool, error) {
+			cur, ok := a.current()
+			if !ok {
+				return false, fmt.Errorf("display: %s has no mode", a.id)
+			}
+			current := modeOf(cur)
+			transform := ownTransform(own, a.id, current.Transform)
+			modes, dms := a.oriented(cur, transform, turn)
+			i := ClosestAt(modes, current, transform, width, height, clientScale, scale(cur))
+			if i < 0 || modes[i] == current {
+				return false, nil
+			}
+			return modes[i].Transform != transform, change(a, dms[i], 0)
+		})
 	}
 	return fmt.Errorf("display: no display %q", id)
 }
@@ -226,14 +272,14 @@ func (winDisplays) Fixed(id string) bool {
 			continue
 		}
 		if cur, ok := a.current(); ok {
-			modes, _ := a.modes(cur)
+			modes, _ := a.oriented(cur, int(cur.orientation), true)
 			return sameSize(modes)
 		}
 	}
 	return false
 }
 
-// Set sets display id's size and refresh rate, leaving its scale to
+// Set sets display id's size, refresh rate and orientation, leaving its scale to
 // Windows, which gives it back with the size.
 func (winDisplays) Set(id string, mode Mode) error {
 	for _, a := range adapters() {
@@ -244,14 +290,14 @@ func (winDisplays) Set(id string, mode Mode) error {
 		if !ok {
 			return fmt.Errorf("display: %s has no mode", id)
 		}
-		want := Mode{Width: mode.Width, Height: mode.Height, Refresh: math.Round(mode.Refresh)}
+		want := Mode{Width: mode.Width, Height: mode.Height, Refresh: math.Round(mode.Refresh), Transform: mode.Transform}
 		if modeOf(cur) == want {
 			return nil
 		}
-		modes, dms := a.modes(cur)
+		modes, dms := a.oriented(cur, mode.Transform, false)
 		for i, m := range modes {
 			if m == want {
-				return set(a, dms[i])
+				return change(a, dms[i], 0)
 			}
 		}
 		return fmt.Errorf("display: %s has no mode %+v", id, mode)
@@ -259,10 +305,12 @@ func (winDisplays) Set(id string, mode Mode) error {
 	return fmt.Errorf("display: no display %s", id)
 }
 
-// set sets the adapter's mode for this boot, without CDS_UPDATEREGISTRY.
-func set(a adapter, dm devMode) error {
-	dm.fields = fieldBitsPerPel | fieldWidth | fieldHeight | fieldFrequency
-	r, _, _ := changeDisplaySettings.Call(uintptr(unsafe.Pointer(a.name)), uintptr(unsafe.Pointer(&dm)), 0, 0, 0)
+// change sets the adapter's mode for this boot, without CDS_UPDATEREGISTRY, or
+// with testSettings asks whether it could. Windows keeps the displays beside it
+// adjacent.
+func change(a adapter, dm devMode, flags uintptr) error {
+	dm.fields = fieldOrientation | fieldBitsPerPel | fieldWidth | fieldHeight | fieldFrequency
+	r, _, _ := changeDisplaySettings.Call(uintptr(unsafe.Pointer(a.name)), uintptr(unsafe.Pointer(&dm)), 0, flags, 0)
 	if e := int32(r); e != 0 { // DISP_CHANGE_SUCCESSFUL
 		return fmt.Errorf("display: ChangeDisplaySettingsEx of %s failed with %d", a.id, e)
 	}

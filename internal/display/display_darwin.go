@@ -198,7 +198,7 @@ func name(id uint32, n int) string {
 }
 
 // Follow sets display name's mode, the main display's for "".
-func (macDisplays) Follow(name string, width, height int, scale float64) error {
+func (macDisplays) Follow(name string, _ map[string]Mode, width, height int, scale float64) error {
 	id, ok := DisplayID(name)
 	if !ok {
 		return fmt.Errorf("display: no display %s", name)
@@ -211,7 +211,7 @@ func (macDisplays) Follow(name string, width, height int, scale float64) error {
 	macos.CFRelease(cur)
 	refs := usableModes(id)
 	defer refs.release()
-	i := Closest(refs.modes, current, width, height, scale)
+	i := Closest(refs.modes, current, 0, width, height, scale)
 	if i < 0 || refs.modes[i] == current {
 		return nil
 	}

@@ -49,6 +49,11 @@ type Conn struct {
 	globals  []Global
 	// onGlobal hears globals the compositor adds or removes later.
 	onGlobal func(g Global, added bool)
+
+	// outputs are the outputs Output bound, and turns whether the compositor
+	// is Hyprland, whose copies of a turned output are upright.
+	outputs map[uint32]*outputState
+	turns   bool
 }
 
 // Global is an interface the compositor offers.

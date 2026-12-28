@@ -49,7 +49,7 @@ A zero `host.Host` is ready to use. Call `Start(address)` to listen on TCP (defa
 | `MaxSessions` | Concurrent session limit: `0` defaults to `1`, positive values cap sessions, negative values allow unlimited viewers alongside at most one controller. |
 | `ReadOnly` | Enforces read-only mode on every session. |
 | `NoVirtualDisplay` | Uses the closest physical display mode instead of adding a virtual display (macOS/Hyprland). |
-| `KeepDisplay` | Leaves the displays in their current modes instead of following the client's view. |
+| `KeepDisplay` | Leaves the displays in their current modes and orientations instead of following the client's view. |
 | `NoAudio`, `NoClipboard`, `NoFiles` | Disables sound capture, clipboard sync, or client file drops. |
 | `DropDir`, `TempDir`, `AdjustFile` | Customizes where dropped files and clipboard temp files are written, and adjusts ownership/permissions on received files. |
 | `SendSAS` | Handles a client's Ctrl+Alt+Del (`SendSAS`) request instead of the platform injector. |
@@ -108,7 +108,7 @@ view.OnLimits = func(l client.Limits) {
 view.Covered = func() core.Points { return max(0, keyboardHeight()-safeBottom()) }
 ```
 
-The scale is 2 whatever the phone's own, since some systems take whole scales only. A server that can add a virtual display gives the upright size, and any other its closest mode.
+The scale is 2 whatever the phone's own, since some systems take whole scales only. A server that can add a virtual display gives the upright size. Any other turns the display a quarter and takes the closest mode, or only takes the closest mode where the display cannot turn.
 
 ## Custom transports (`io.ReadWriteCloser`)
 

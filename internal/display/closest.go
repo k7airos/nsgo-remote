@@ -11,15 +11,76 @@ import (
 // never buys a much worse size.
 const scaleWeight = 0.25
 
+// A display turned from its own orientation costs turnCost, so that it turns
+// only for a view of clearly another shape: a wide display for one at least a
+// seventh taller than wide, or a quarter where it has a single mode. Once
+// turned it costs turnedCost, so that a window resized about there does not
+// turn the display back and forth; it goes back for one closer to square than
+// about half as much. A larger cost would never turn a 5:4 monitor.
+const (
+	turnCost   = 0.8
+	turnedCost = 0.4
+)
+
+// sideways reports whether a transform turns a display on its side.
+func sideways(transform int) bool { return transform%2 != 0 }
+
+// quarter returns the transform a quarter turn from a display's own. One on
+// its side goes back to how its panel lies rather than upside down, and a
+// mirrored one stays mirrored.
+func quarter(own int) int {
+	if sideways(own) {
+		return own &^ 3
+	}
+	return own + 1
+}
+
+// oriented returns modes at a display's own transform, then, with turn, those
+// a quarter turn changes the shape of, each with what refs holds for it.
+func oriented[R any](modes []Mode, refs []R, own int, turn bool) ([]Mode, []R) {
+	var out []Mode
+	var outRefs []R
+	for _, t := range []int{own, quarter(own)} {
+		for i, m := range modes {
+			if t != own && (!turn || m.Width == m.Height) {
+				continue
+			}
+			m.Transform = t
+			out, outRefs = append(out, m), append(outRefs, refs[i])
+		}
+	}
+	return out, outRefs
+}
+
+// ownTransform returns the transform display id had before it followed a view,
+// or its current one.
+func ownTransform(own map[string]Mode, id string, current int) int {
+	if m, ok := own[id]; ok {
+		return m.Transform
+	}
+	return current
+}
+
+// orUnturned runs follow, which may turn a display and reports whether it
+// tried to, and again keeping it unturned where the system refused the turn.
+func orUnturned(follow func(turn bool) (turned bool, err error)) error {
+	turned, err := follow(true)
+	if err != nil && turned {
+		_, err = follow(false)
+	}
+	return err
+}
+
 // Closest returns the index in modes of the mode closest to a view of
 // width × height physical pixels at scale, or -1 without modes. It weighs
 // how far each side is off, and the aspect ratio's distance twice over,
 // since a view fits a picture of another shape only with bars; then the
 // scale, when scale is above zero. Of modes
 // as close, it keeps current, then takes the highest refresh rate, so a
-// view that already fits changes nothing.
-func Closest(modes []Mode, current Mode, width, height int, scale float64) int {
-	return closest(modes, current, width, height, func(m Mode) float64 { return cost(m, width, height, scale) })
+// view that already fits changes nothing. Modes turned from the display's own
+// transform have to be clearly closer than those that are not.
+func Closest(modes []Mode, current Mode, own, width, height int, scale float64) int {
+	return closest(modes, current, own, width, height, func(m Mode) float64 { return cost(m, width, height, scale) })
 }
 
 // ClosestLogical is Closest for systems that may set a mode at a scale other
@@ -27,8 +88,8 @@ func Closest(modes []Mode, current Mode, width, height int, scale float64) int {
 // that mode's scale, so the desktop keeps the view's logical size where no
 // mode has its pixels, and the client's scale wins only among sizes about as
 // close. Without a scale of the client's, it is Closest.
-func ClosestLogical(modes []Mode, current Mode, width, height int, scale float64) int {
-	return closest(modes, current, width, height, func(m Mode) float64 {
+func ClosestLogical(modes []Mode, current Mode, own, width, height int, scale float64) int {
+	return closest(modes, current, own, width, height, func(m Mode) float64 {
 		w, h := scaledTarget(width, height, scale, orOne(m.Scale))
 		return cost(m, w, h, scale)
 	})
@@ -36,9 +97,9 @@ func ClosestLogical(modes []Mode, current Mode, width, height int, scale float64
 
 // ClosestAt is ClosestLogical for a display whose own scale stays whatever
 // its mode, so scales play no part beyond the view's size.
-func ClosestAt(modes []Mode, current Mode, width, height int, clientScale, displayScale float64) int {
+func ClosestAt(modes []Mode, current Mode, own, width, height int, clientScale, displayScale float64) int {
 	width, height = scaledTarget(width, height, clientScale, displayScale)
-	return Closest(modes, current, width, height, 0)
+	return Closest(modes, current, own, width, height, 0)
 }
 
 // scaledTarget converts a view's physical pixels at clientScale to those of
@@ -66,9 +127,13 @@ func followScales(current, scale float64) []float64 {
 	return []float64{current, scale, 1}
 }
 
-func closest(modes []Mode, current Mode, width, height int, cost func(Mode) float64) int {
+func closest(modes []Mode, current Mode, own, width, height int, cost func(Mode) float64) int {
 	if width <= 0 || height <= 0 {
 		return -1
+	}
+	turn := turnCost
+	if sideways(current.Transform) != sideways(own) {
+		turn = turnedCost
 	}
 	best, bestCost := -1, math.Inf(1)
 	for i, m := range modes {
@@ -76,6 +141,9 @@ func closest(modes []Mode, current Mode, width, height int, cost func(Mode) floa
 			continue
 		}
 		c := cost(m)
+		if sideways(m.Transform) != sideways(own) {
+			c += turn
+		}
 		switch {
 		case best < 0 || c < bestCost-1e-9:
 		case c > bestCost+1e-9, modes[best] == current:
@@ -89,8 +157,9 @@ func closest(modes []Mode, current Mode, width, height int, cost func(Mode) floa
 }
 
 func cost(m Mode, width, height int, scale float64) float64 {
-	dw := math.Log(float64(m.Width) / float64(width))
-	dh := math.Log(float64(m.Height) / float64(height))
+	w, h := m.Size()
+	dw := math.Log(float64(w) / float64(width))
+	dh := math.Log(float64(h) / float64(height))
 	c := math.Abs(dw) + math.Abs(dh) + 2*math.Abs(dw-dh)
 	if scale > 0 {
 		c += scaleWeight * math.Abs(math.Log(orOne(m.Scale)/scale))
@@ -108,15 +177,21 @@ func orOne(scale float64) float64 {
 // Fits reports whether the mode Closest picks has exactly width × height
 // pixels, so the view shows it without bars.
 func Fits(modes []Mode, current Mode, width, height int, scale float64) bool {
-	i := Closest(modes, current, width, height, scale)
-	return i >= 0 && modes[i].Width == width && modes[i].Height == height
+	i := Closest(modes, current, current.Transform, width, height, scale)
+	if i < 0 {
+		return false
+	}
+	w, h := modes[i].Size()
+	return w == width && h == height
 }
 
 // sameSize reports whether modes hold no two sizes or scales, so that no view
 // changes a display that has only them.
 func sameSize(modes []Mode) bool {
 	return !slices.ContainsFunc(modes, func(m Mode) bool {
-		return m.Width != modes[0].Width || m.Height != modes[0].Height || m.Scale != modes[0].Scale
+		w, h := m.Size()
+		w0, h0 := modes[0].Size()
+		return w != w0 || h != h0 || m.Scale != modes[0].Scale
 	})
 }
 

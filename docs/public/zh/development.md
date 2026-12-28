@@ -39,11 +39,12 @@ go tool nsgo dev    # 以开发模式运行应用
 | macOS | `NSGO_REMOTE_MACOS=1 go test -p 1 ./host ./internal/... -run Mac` |
 | Windows 11（桌面会话中） | `set NSGO_REMOTE_WINDOWS=1&& go test -p 1 ./host ./client ./internal/... -run Windows` |
 | Hyprland（需安装 `foot`） | `NSGO_REMOTE_LINUX=1 go test -p 1 ./host ./client ./internal/... -run Linux` |
+| Sway（单个输出，可为 headless） | `NSGO_REMOTE_SWAY=1 go test -p 1 ./host ./internal/... -run Sway` |
 | X11（指定 `DISPLAY`） | `NSGO_REMOTE_X11=1 go test -p 1 ./host ./internal/... -run X11` |
 | GNOME 或 KDE（需安装 `foot`） | `NSGO_REMOTE_PORTAL=1 go test -p 1 ./host -run Portal` |
 
 - **GNOME / KDE：** 首次运行时需确认一次桌面门户权限弹窗。
-- **X11：** 需在真实 Xorg 或 Xorg dummy 驱动下测试（Xvfb 无法切换显示模式）。
+- **X11：** 需在真实 Xorg 或 Xorg dummy 驱动下测试（Xvfb 无法切换显示模式，dummy 驱动无法旋转显示器）。
 - **Windows：** 以管理员权限运行可同时测试可选的 [Windows HID 驱动](windows-hid.md)。
 
 要针对正在运行的服务端测试应用端到端行为，在 `app/` 目录设置 `NSGO_REMOTE_ADDRESS` 为服务端地址（`host:port`）并运行：

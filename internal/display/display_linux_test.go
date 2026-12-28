@@ -1,7 +1,11 @@
 package display
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/nsgo-dev/nsgo-remote/internal/wayland"
 )
@@ -16,8 +20,8 @@ func TestCandidates(t *testing.T) {
 	}
 	modes, refs := candidates(list, 1, 1.5)
 	want := []Mode{
-		{1920, 1080, 1, 60}, {1920, 1080, 1.5, 60}, {1920, 1080, 1, 59.94}, {1920, 1080, 1.5, 59.94},
-		{1280, 720, 1, 60}, {1366, 768, 1, 60},
+		{1920, 1080, 1, 60, 0}, {1920, 1080, 1.5, 60, 0}, {1920, 1080, 1, 59.94, 0}, {1920, 1080, 1.5, 59.94, 0},
+		{1280, 720, 1, 60, 0}, {1366, 768, 1, 60, 0},
 	}
 	if len(modes) != len(want) {
 		t.Fatalf("candidates %v, want %v", modes, want)
@@ -27,10 +31,10 @@ func TestCandidates(t *testing.T) {
 			t.Errorf("candidate %d is %+v, want %+v", i, modes[i], want[i])
 		}
 	}
-	if i := Closest(modes, modes[0], 1920, 1080, 1.5); modes[i] != (Mode{1920, 1080, 1.5, 60}) {
+	if i := Closest(modes, modes[0], 0, 1920, 1080, 1.5); modes[i] != (Mode{1920, 1080, 1.5, 60, 0}) {
 		t.Errorf("a 1920x1080@1.5 view follows %+v", modes[i])
 	}
-	if i := Closest(modes, modes[0], 1366, 768, 1.5); modes[i] != (Mode{1366, 768, 1, 60}) {
+	if i := Closest(modes, modes[0], 0, 1366, 768, 1.5); modes[i] != (Mode{1366, 768, 1, 60, 0}) {
 		t.Errorf("a 1366x768@1.5 view, which 1.5 does not divide, follows %+v", modes[i])
 	}
 }
@@ -55,14 +59,14 @@ func TestWlrFollow(t *testing.T) {
 		// Its exact pixels, which 1.5 does not divide, need no virtual display.
 		{1366, 768, 1.5, Mode{Width: 1366, Height: 768, Scale: 1}},
 	} {
-		mode, ref := wlrFollow(h, c.width, c.height, c.scale)
+		mode, ref := wlrFollow(h, 0, true, c.width, c.height, c.scale)
 		if ref == nil {
 			t.Fatalf("a %dx%d@%g view changes nothing", c.width, c.height, c.scale)
 		}
 		if mode.Width != c.want.Width || mode.Height != c.want.Height || mode.Scale != c.want.Scale {
 			t.Errorf("a %dx%d@%g view follows %+v, want %+v", c.width, c.height, c.scale, mode, c.want)
 		}
-		if _, again := wlrFollow(&head{scale: mode.Scale, modes: h.modes, current: ref}, c.width, c.height, c.scale); again != nil {
+		if _, again := wlrFollow(&head{scale: mode.Scale, modes: h.modes, current: ref}, 0, true, c.width, c.height, c.scale); again != nil {
 			t.Errorf("a %dx%d@%g view changes the mode it follows with", c.width, c.height, c.scale)
 		}
 		h.scale, h.current = mode.Scale, ref
@@ -93,7 +97,7 @@ func TestWlrModes(t *testing.T) {
 	cur := h.current.mode(h.scale)
 	modes, _ := candidates(h.modes, h.scale, 0)
 	t.Logf("%s is %+v, of %d modes", h.name, cur, len(modes))
-	if i := Closest(modes, cur, cur.Width, cur.Height, cur.Scale); i < 0 || modes[i] != cur {
+	if i := Closest(modes, cur, 0, cur.Width, cur.Height, cur.Scale); i < 0 || modes[i] != cur {
 		t.Errorf("the current mode %+v is not the closest to itself among %v", cur, modes)
 	}
 	all, err := wlrDisplays{}.Modes()
@@ -135,5 +139,46 @@ func TestDisplayName(t *testing.T) {
 		if got := displayName(&head{name: "DP-1", description: desc}); got != want {
 			t.Errorf("%q names %q, want %q", desc, got, want)
 		}
+	}
+}
+
+// TestSwayTurns turns one of two outputs beside each other, which the other
+// moves along with, and restores both.
+func TestSwayTurns(t *testing.T) {
+	if os.Getenv("NSGO_REMOTE_SWAY") == "" {
+		t.Skip("set NSGO_REMOTE_SWAY=1 to turn the outputs of this Sway session")
+	}
+	if out, err := exec.Command("swaymsg", "create_output").CombinedOutput(); err != nil {
+		t.Fatalf("adding an output: %v: %s", err, out)
+	}
+	var list []Info
+	for deadline := time.Now().Add(5 * time.Second); len(list) != 2; time.Sleep(50 * time.Millisecond) {
+		var err error
+		if list, err = List(); err != nil || time.Now().After(deadline) {
+			t.Fatalf("outputs %+v, %v", list, err)
+		}
+	}
+	first, side := list[0], list[1]
+	t.Cleanup(func() { exec.Command("swaymsg", "output", side.ID, "unplug").Run() })
+	if side.Bounds.X != first.Bounds.W {
+		t.Fatalf("outputs %+v, want them side by side", list)
+	}
+	j := NewJournal(filepath.Join(t.TempDir(), "journal.json"), wlrDisplays{})
+	if j.Fixed(first.ID) {
+		t.Error("an output that turns is fixed")
+	}
+	if err := j.FollowDisplay(first.ID, first.Height, first.Width, 1); err != nil {
+		t.Fatal(err)
+	}
+	now, _ := List()
+	if i, k := Find(now, first.ID), Find(now, side.ID); now[i].Width != first.Height || now[k].Bounds.X != float64(first.Height) || now[k].Width != side.Width {
+		t.Errorf("turning %s left %+v", first.ID, now)
+	}
+	if err := j.Restore(); err != nil {
+		t.Fatal(err)
+	}
+	now, _ = List()
+	if i, k := Find(now, first.ID), Find(now, side.ID); now[i] != first || now[k] != side {
+		t.Errorf("restored %+v, want %+v", now, list)
 	}
 }

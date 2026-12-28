@@ -19,12 +19,6 @@ const (
 	rrOutputChangeMask = 4
 )
 
-// Rotations that turn a CRTC's mode on its side.
-const (
-	rotate90  = 2
-	rotate270 = 8
-)
-
 // SetCrtcConfig's statuses.
 const (
 	rrSuccess           = 0
@@ -63,7 +57,9 @@ type Crtc struct {
 	Area     Area
 	Mode     uint32
 	Rotation uint16
-	Outputs  []uint32
+	// Rotations are the rotations and reflections the CRTC can take.
+	Rotations uint16
+	Outputs   []uint32
 }
 
 // Resources returns the screen's CRTCs, outputs and modes as the server
@@ -152,7 +148,7 @@ func (c *Conn) Crtc(crtc, configTime uint32) (*Crtc, error) {
 	cr := &Crtc{
 		ID:   crtc,
 		Area: Area{X: int(int16(u16(12))), Y: int(int16(u16(14))), Width: u16(16), Height: u16(18)},
-		Mode: binary.LittleEndian.Uint32(r[20:]), Rotation: uint16(u16(24)),
+		Mode: binary.LittleEndian.Uint32(r[20:]), Rotation: uint16(u16(24)), Rotations: uint16(u16(26)),
 	}
 	n := u16(28)
 	if 32+4*n > len(r) {
@@ -163,9 +159,6 @@ func (c *Conn) Crtc(crtc, configTime uint32) (*Crtc, error) {
 	}
 	return cr, nil
 }
-
-// Sideways reports whether the CRTC's rotation turns its mode on its side.
-func (cr *Crtc) Sideways() bool { return cr.Rotation&(rotate90|rotate270) != 0 }
 
 // PrimaryOutput returns the output the user made primary, or 0.
 func (c *Conn) PrimaryOutput() (uint32, error) {

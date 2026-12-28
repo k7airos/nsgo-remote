@@ -17,7 +17,9 @@ When no physical display mode matches the window's exact pixels, NSGo Remote can
 | --- | --- |
 | macOS | Creates a `CGVirtualDisplay` at the client window's exact size, mirrored by the physical display. |
 | Hyprland | Adds a headless output of the exact size that takes over the shown output's workspace. |
-| Windows and other Linux desktops | Switches to the closest available display mode (no virtual display). |
+| Windows and other Linux desktops | Switches to the closest available display mode, turning the display a quarter for a much better fit (no virtual display). |
+
+A turned display gives a phone held upright a true portrait desktop. The display goes back to its own orientation when the view turns to landscape, and when the session ends.
 
 ## Choosing a display
 

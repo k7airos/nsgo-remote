@@ -37,7 +37,7 @@ func TestClosest(t *testing.T) {
 		{"scale breaks a near tie", 1900, 1240, 2, mac[5]},
 		{"larger than any", 6000, 3900, 2, mac[0]},
 	} {
-		i := Closest(mac, cur, c.width, c.height, c.scale)
+		i := Closest(mac, cur, 0, c.width, c.height, c.scale)
 		if i < 0 || mac[i] != c.want {
 			t.Errorf("%s: Closest(%dx%d@%g) = %d, want %+v", c.name, c.width, c.height, c.scale, i, c.want)
 			if i >= 0 {
@@ -52,19 +52,19 @@ func TestClosestKeepsCurrent(t *testing.T) {
 		{Width: 1920, Height: 1080, Scale: 1, Refresh: 144},
 		{Width: 1920, Height: 1080, Scale: 1, Refresh: 60},
 	}
-	if i := Closest(modes, modes[1], 1920, 1080, 1); i != 1 {
+	if i := Closest(modes, modes[1], 0, 1920, 1080, 1); i != 1 {
 		t.Errorf("Closest = %d, want the current mode 1", i)
 	}
-	if i := Closest(modes, Mode{Width: 800, Height: 600}, 1920, 1080, 1); i != 0 {
+	if i := Closest(modes, Mode{Width: 800, Height: 600}, 0, 1920, 1080, 1); i != 0 {
 		t.Errorf("Closest = %d, want the higher refresh rate 0", i)
 	}
 }
 
 func TestClosestNone(t *testing.T) {
-	if i := Closest(nil, Mode{}, 1920, 1080, 1); i != -1 {
+	if i := Closest(nil, Mode{}, 0, 1920, 1080, 1); i != -1 {
 		t.Errorf("Closest without modes = %d, want -1", i)
 	}
-	if i := Closest(mac, mac[0], 0, 1080, 1); i != -1 {
+	if i := Closest(mac, mac[0], 0, 0, 1080, 1); i != -1 {
 		t.Errorf("Closest of an empty view = %d, want -1", i)
 	}
 }
@@ -118,7 +118,7 @@ func TestClosestAt(t *testing.T) {
 		for _, m := range qemuModes {
 			modes = append(modes, Mode{Width: m.width, Height: m.height, Scale: c.display, Refresh: m.refresh})
 		}
-		i := ClosestAt(modes, modes[1], c.width, c.height, c.client, c.display)
+		i := ClosestAt(modes, modes[1], 0, c.width, c.height, c.client, c.display)
 		if i < 0 || modes[i].Width != c.wantWidth || modes[i].Height != c.wantHeight {
 			t.Errorf("a %dx%d@%g view on a display at %g follows mode %d, want %dx%d", c.width, c.height, c.client, c.display, i, c.wantWidth, c.wantHeight)
 		}
