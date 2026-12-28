@@ -50,7 +50,7 @@ type sendQueue struct {
 }
 
 func newSendQueue() *sendQueue {
-	return &sendQueue{wake: make(chan struct{}, 1), room: make(chan struct{})}
+	return &sendQueue{wake: make(chan struct{}, 1)}
 }
 
 func (q *sendQueue) signal() {
@@ -176,6 +176,9 @@ func (q *sendQueue) pushBulk(m Message) (wait <-chan struct{}) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if len(q.bulk) >= maxBulk {
+		if q.room == nil {
+			q.room = make(chan struct{})
+		}
 		return q.room
 	}
 	if len(q.bulk) == cap(q.bulk) {
@@ -227,8 +230,10 @@ func (q *sendQueue) pop(picture, bulk bool) Message {
 		if len(q.bulk) == 0 {
 			q.bulk = q.bulkBacking[:0]
 		}
-		close(q.room)
-		q.room = make(chan struct{})
+		if q.room != nil {
+			close(q.room)
+			q.room = nil
+		}
 		return m
 	}
 	return nil
