@@ -372,3 +372,21 @@ func TestSessionOneDisplayNoMenu(t *testing.T) {
 		t.Error("a server of one display has a display menu")
 	}
 }
+
+func TestSessionBarShowsLatencyAndTogglesStats(t *testing.T) {
+	app, _ := startSession(t, mac, pipe(func(s net.Conn) {
+		conn, _, err := wire.Open(s, wire.Hello{Codecs: []string{"h264"}}, wire.DefaultHeartbeats)
+		if err != nil {
+			return
+		}
+		<-conn.Done()
+	}))
+	app.WaitFor("id:bar-latency", wait)
+	if app.Exists("id:stats") {
+		t.Fatal("stats overlay visible before pressing bar latency")
+	}
+	app.Press("id:bar-latency")
+	app.WaitFor("id:stats", wait)
+	app.Press("id:bar-latency")
+	app.WaitForGone("id:stats", wait)
+}

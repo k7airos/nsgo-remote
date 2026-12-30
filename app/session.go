@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"strings"
+	"time"
 
 	"github.com/nsgo-dev/nsgo-remote/app/locales"
 	"github.com/nsgo-dev/nsgo-remote/client"
@@ -90,6 +92,10 @@ func SessionWindow(cx *core.Scope, c Connection) core.Node {
 		},
 		Children: []core.Node{
 			core.Text{Content: c.Name, Style: core.Style{FontSize: 13, FontWeight: ui.Semibold, Color: core.ColorText}},
+			core.Show{
+				When: func() bool { return session.Get() != nil },
+				Then: func(cx *core.Scope) core.Node { return sessionBarLatency(cx, session, toggleStats) },
+			},
 			core.Spacer(),
 			core.Show{
 				When: func() bool { return len(listOf(displays.Get()).Displays) > 1 },
@@ -190,6 +196,82 @@ func fullScreenText(cx *core.Scope) string {
 		return locales.ExitFullScreen(cx)
 	}
 	return locales.FullScreen(cx)
+}
+
+const barStatsRefresh = 500 * time.Millisecond
+
+// sessionBarLatency displays live RTT, end-to-end latency and frame rate in
+// the session toolbar; pressing it toggles the full statistics overlay.
+func sessionBarLatency(cx *core.Scope, session *core.Signal[*client.Session], toggleStats func()) core.Node {
+	colors := ui.ColorsOf(cx)
+	read := func() client.Stats {
+		if s := session.GetUntracked(); s != nil {
+			return s.Stats()
+		}
+		return client.Stats{}
+	}
+	st := core.NewSignal(cx, read())
+	var stop func() bool
+	var tick func()
+	tick = func() {
+		st.Set(read())
+		stop = cx.AfterFunc(barStatsRefresh, tick)
+	}
+	stop = cx.AfterFunc(barStatsRefresh, tick)
+	cx.Cleanup(func() { stop() })
+
+	return ui.Button{
+		Variant: ui.ButtonGhost,
+		Size:    ui.SizeSmall,
+		TestID:  "bar-latency",
+		Label:   locales.Statistics(cx),
+		Icon:    lucide.Activity,
+		Tint: func() core.Color {
+			return latencyTint(st.Get(), colors.Muted())
+		},
+		TextStyle: core.Style{
+			FontSize:     12,
+			FontFeatures: map[string]int{"tnum": 1},
+		},
+		TextFunc: func() string {
+			return formatBarLatency(st.Get(), locales.Latency(cx))
+		},
+		OnPress: toggleStats,
+	}
+}
+
+func latencyTint(st client.Stats, muted core.Color) core.Color {
+	d := st.RTT
+	if st.Latency > d {
+		d = st.Latency
+	}
+	switch {
+	case d <= 0:
+		return muted
+	case d < 50*time.Millisecond:
+		return core.RGB(0x22c55e)
+	case d < 150*time.Millisecond:
+		return core.RGB(0xf59e0b)
+	default:
+		return core.RGB(0xef4444)
+	}
+}
+
+func formatBarLatency(st client.Stats, latencyLabel string) string {
+	var parts []string
+	if st.RTT > 0 {
+		parts = append(parts, fmt.Sprintf("RTT %.0f ms", float64(st.RTT)/float64(time.Millisecond)))
+	}
+	if st.Latency > 0 {
+		parts = append(parts, fmt.Sprintf("%s %.0f ms", latencyLabel, float64(st.Latency)/float64(time.Millisecond)))
+	}
+	if st.FPS >= 0.5 {
+		parts = append(parts, fmt.Sprintf("%.0f fps", st.FPS))
+	}
+	if len(parts) == 0 {
+		return latencyLabel + " –"
+	}
+	return strings.Join(parts, " · ")
 }
 
 // displayChoice is a choice of the display menu: a display by its ID, or
