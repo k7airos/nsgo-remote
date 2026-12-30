@@ -763,3 +763,59 @@ func TestSessionViewPrivacyScreen(t *testing.T) {
 	}
 	want(false, PrivacyOff)
 }
+
+func TestSessionViewAutoReconnect(t *testing.T) {
+	dec := &fakeDecoders{codecs: []string{"h264"}}
+	var attempts atomic.Int32
+	var firstSrv atomic.Pointer[net.Conn]
+	var secondConn atomic.Pointer[wire.Conn]
+
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return SessionView{
+			Decoders:       dec,
+			AutoReconnect:  true,
+			ReconnectDelay: 20 * time.Millisecond,
+			Dial: func(ctx context.Context) (io.ReadWriteCloser, error) {
+				n := attempts.Add(1)
+				if n == 2 {
+					return nil, errors.New("network unreachable")
+				}
+				cli, srv := net.Pipe()
+				if n == 1 {
+					firstSrv.Store(&srv)
+				}
+				go func() {
+					conn, _, err := wire.Open(srv, wire.Hello{Codecs: []string{"h264"}}, wire.DefaultHeartbeats)
+					if err != nil {
+						return
+					}
+					if n == 3 {
+						secondConn.Store(conn)
+					}
+					<-conn.Done()
+				}()
+				return cli, nil
+			},
+		}
+	}, nsgotest.Size(400, 200))
+
+	// First connection succeeds.
+	app.WaitFor("id:session", sessionWait)
+
+	// Abruptly cut the transport -> AutoReconnect retries past transient dial
+	// failure (attempt 2) and reconnects automatically on attempt 3.
+	(*firstSrv.Load()).Close()
+	app.WaitUntil(sessionWait, func() bool {
+		app.Advance(10 * time.Millisecond)
+		return attempts.Load() >= 3 && secondConn.Load() != nil && app.Exists("id:session")
+	})
+
+	// Explicit server Close does not auto-reconnect.
+	secondConn.Load().Close("maintenance")
+	app.WaitFor("text:The server ended the session: maintenance", sessionWait)
+	time.Sleep(120 * time.Millisecond)
+	app.Advance(10 * time.Millisecond)
+	if got := attempts.Load(); got != 3 {
+		t.Fatalf("attempts after explicit server close = %d, want 3", got)
+	}
+}

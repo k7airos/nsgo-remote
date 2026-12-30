@@ -16,9 +16,9 @@ import (
 // handshake.
 type Heartbeats struct{ Interval, Timeout time.Duration }
 
-// DefaultHeartbeats ends a session after about four missed heartbeats. The
+// DefaultHeartbeats ends a session after about fourteen missed heartbeats. The
 // sessions read it as they open; tests shorten it.
-var DefaultHeartbeats = Heartbeats{Interval: time.Second, Timeout: 5 * time.Second}
+var DefaultHeartbeats = Heartbeats{Interval: time.Second, Timeout: 15 * time.Second}
 
 // byeWait bounds how long Close waits to write its Bye on a stalled stream.
 const byeWait = time.Second

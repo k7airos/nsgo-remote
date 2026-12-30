@@ -326,8 +326,9 @@ func sessionView(cx *core.Scope, c Connection, onClose func(), overlay func(cx *
 			Codec:      locales.Codec(cx),
 			Dropped:    locales.DroppedFrames(cx),
 		},
-		OnClose: onClose,
-		Overlay: overlay,
+		OnClose:       onClose,
+		Overlay:       overlay,
+		AutoReconnect: true,
 	}
 	if c.ReadOnly {
 		v.NoClipboard = true

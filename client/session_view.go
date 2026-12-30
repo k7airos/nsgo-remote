@@ -3,10 +3,12 @@ package client
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
 	"sync"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
@@ -182,10 +184,17 @@ type SessionView struct {
 	Covered func() core.Points
 	// Fill, when set and returning true, opens a picture of another shape than
 	// the view as large as fills it, as View's does.
-	Fill   func() bool
-	Style  core.Style
-	Class  string
-	TestID string
+	Fill func() bool
+	// AutoReconnect retries a previously connected session with exponential
+	// backoff after transient network or timeout drops (not explicit server
+	// closes or protocol/codec mismatches).
+	AutoReconnect bool
+	// ReconnectDelay is the initial backoff for AutoReconnect; zero defaults
+	// to 1s (doubling up to 15s).
+	ReconnectDelay time.Duration
+	Style          core.Style
+	Class          string
+	TestID         string
 }
 
 // sessionAttempt tracks one connection attempt so scope cleanup cancels dialing
@@ -250,6 +259,8 @@ func (a *sessionAttempt) end() {
 // Render implements core.Node.
 func (v SessionView) Render(cx *core.Scope) core.Node {
 	attempt := core.NewSignal(cx, 0)
+	wasConnected := false
+	backoffStep := 0
 
 	baseStyle := v.Style
 	if baseStyle.Background == 0 {
@@ -259,7 +270,14 @@ func (v SessionView) Render(cx *core.Scope) core.Node {
 		baseStyle.FlexGrow = 1
 	}
 
-	retry := func() {
+	retryNow := func() {
+		backoffStep = 0
+		if v.OnState != nil {
+			v.OnState(SessionWaiting, nil)
+		}
+		attempt.Update(func(n int) int { return n + 1 })
+	}
+	retryAuto := func() {
 		if v.OnState != nil {
 			v.OnState(SessionWaiting, nil)
 		}
@@ -273,13 +291,13 @@ func (v SessionView) Render(cx *core.Scope) core.Node {
 		Children: []core.Node{
 			core.Dynamic(func(cx *core.Scope) core.Node {
 				attempt.Get()
-				return v.renderAttempt(cx, baseStyle.Background, retry)
+				return v.renderAttempt(cx, baseStyle.Background, retryNow, retryAuto, &wasConnected, &backoffStep)
 			}),
 		},
 	}
 }
 
-func (v SessionView) renderAttempt(cx *core.Scope, bg core.Color, retry func()) core.Node {
+func (v SessionView) renderAttempt(cx *core.Scope, bg core.Color, retryNow, retryAuto func(), wasConnected *bool, backoffStep *int) core.Node {
 	labels := v.Labels.withDefaults()
 	describe := v.Describe
 	if describe == nil {
@@ -290,9 +308,20 @@ func (v SessionView) renderAttempt(cx *core.Scope, bg core.Color, retry func()) 
 	session := core.NewSignal[*Session](cx, nil)
 	authReq := core.NewSignal[*AuthRequest](cx, nil)
 	why := core.NewSignal(cx, "")
+	retryHint := core.NewSignal(cx, "")
 	ctx, cancel := context.WithCancel(context.Background())
 	a := &sessionAttempt{cancel: cancel}
-	cx.Cleanup(a.end)
+	var retryTimer *time.Timer
+	stopTimer := func() {
+		if retryTimer != nil {
+			retryTimer.Stop()
+			retryTimer = nil
+		}
+	}
+	cx.Cleanup(func() {
+		stopTimer()
+		a.end()
+	})
 
 	notify := func(st SessionState, s *Session) {
 		if v.OnState != nil {
@@ -314,10 +343,30 @@ func (v SessionView) renderAttempt(cx *core.Scope, bg core.Color, retry func()) 
 		})
 	}
 
-	end := func(msg string) {
+	end := func(err error, handshake bool) {
+		msg := describe(err, handshake)
+		hint := ""
+		stopTimer()
+		if v.AutoReconnect && shouldAutoReconnect(err, *wasConnected) {
+			delay := reconnectBackoff(v.ReconnectDelay, *backoffStep)
+			*backoffStep++
+			if delay >= time.Second {
+				hint = fmt.Sprintf("%s (%ds)…", labels.Reconnect, int((delay+time.Second-1)/time.Second))
+			} else {
+				hint = labels.Reconnect + "…"
+			}
+			retryTimer = time.AfterFunc(delay, func() {
+				cx.Post(func() {
+					if !a.isGone() {
+						retryAuto()
+					}
+				})
+			})
+		}
 		cx.Batch(func() {
 			authReq.Set(nil)
 			why.Set(msg)
+			retryHint.Set(hint)
 			state.Set(SessionEnded)
 		})
 		notify(SessionEnded, nil)
@@ -406,7 +455,7 @@ func (v SessionView) renderAttempt(cx *core.Scope, bg core.Color, retry func()) 
 		notify(SessionConnecting, nil)
 
 		if v.Dial == nil {
-			end(describe(errors.New("client: SessionView.Dial is nil"), true))
+			end(errors.New("client: SessionView.Dial is nil"), true)
 			return
 		}
 
@@ -416,7 +465,7 @@ func (v SessionView) renderAttempt(cx *core.Scope, bg core.Color, retry func()) 
 				if ctx.Err() == nil && !a.isGone() {
 					cx.Post(func() {
 						if !a.isGone() {
-							end(describe(err, true))
+							end(err, true)
 						}
 					})
 				}
@@ -430,6 +479,8 @@ func (v SessionView) renderAttempt(cx *core.Scope, bg core.Color, retry func()) 
 				if a.isGone() {
 					return
 				}
+				*wasConnected = true
+				*backoffStep = 0
 				cx.Batch(func() {
 					session.Set(s)
 					state.Set(SessionConnected)
@@ -449,7 +500,7 @@ func (v SessionView) renderAttempt(cx *core.Scope, bg core.Color, retry func()) 
 				err := s.Err()
 				cx.Post(func() {
 					if !a.isGone() {
-						end(describe(err, false))
+						end(err, false)
 					}
 				})
 			}
@@ -538,7 +589,11 @@ func (v SessionView) renderAttempt(cx *core.Scope, bg core.Color, retry func()) 
 			core.Show{
 				When: func() bool { return state.Get() == SessionEnded },
 				Then: func(cx *core.Scope) core.Node {
-					return sessionEndedView(cx, why.GetUntracked(), labels, retry, v.OnClose)
+					manualRetry := func() {
+						stopTimer()
+						retryNow()
+					}
+					return sessionEndedView(cx, why.GetUntracked(), retryHint.GetUntracked(), labels, manualRetry, v.OnClose)
 				},
 			},
 		},
@@ -562,7 +617,40 @@ func dialSession(ctx context.Context, dial func(context.Context) (io.ReadWriteCl
 	return s, nil
 }
 
-func sessionEndedView(cx *core.Scope, msg string, labels SessionLabels, retry, onClose func()) core.Node {
+const (
+	defaultReconnectDelay = time.Second
+	maxReconnectDelay     = 15 * time.Second
+)
+
+func shouldAutoReconnect(err error, wasConnected bool) bool {
+	if !wasConnected || err == nil {
+		return false
+	}
+	var closed *ClosedError
+	var version *VersionError
+	var forced *CodecError
+	if errors.As(err, &closed) || errors.As(err, &version) || errors.As(err, &forced) || errors.Is(err, ErrNoCodec) {
+		return false
+	}
+	return true
+}
+
+func reconnectBackoff(base time.Duration, step int) time.Duration {
+	if base <= 0 {
+		base = defaultReconnectDelay
+	}
+	capDelay := max(maxReconnectDelay, base)
+	d := base
+	for range min(step, 10) {
+		if d >= capDelay/2 {
+			return capDelay
+		}
+		d *= 2
+	}
+	return min(d, capDelay)
+}
+
+func sessionEndedView(cx *core.Scope, msg, hint string, labels SessionLabels, retry, onClose func()) core.Node {
 	colors := ui.ColorsOf(cx)
 	var buttons []core.Node
 	if onClose != nil {
@@ -570,29 +658,39 @@ func sessionEndedView(cx *core.Scope, msg string, labels SessionLabels, retry, o
 	}
 	buttons = append(buttons, ui.Button{Variant: ui.ButtonPrimary, Text: labels.Reconnect, OnPress: retry})
 
+	children := []core.Node{
+		core.Text{
+			Content:    msg,
+			TestID:     "why",
+			Selectable: core.SelectableOn,
+			Style: core.Style{
+				FontSize:   15,
+				FontWeight: ui.Semibold,
+				TextAlign:  core.TextAlignCenter,
+				MaxWidth:   core.Pt(560),
+			},
+			StyleFunc: func() core.Style { return core.Style{Color: colors.Text()} },
+		},
+	}
+	if hint != "" {
+		children = append(children, core.Text{
+			Content: hint,
+			TestID:  "retry-hint",
+			Style:   core.Style{FontSize: 13, TextAlign: core.TextAlignCenter},
+			StyleFunc: func() core.Style {
+				return core.Style{Color: colors.Muted()}
+			},
+		})
+	}
+	children = append(children, core.View{
+		Style:    core.Style{Direction: core.Row, Gap: 8, Margin: core.Edges{Top: 8}},
+		Children: buttons,
+	})
+
 	return core.View{
 		StyleFunc: func() core.Style { return core.Style{Background: colors.Background()} },
 		Style:     core.Style{FlexGrow: 1},
-		Children: []core.Node{
-			sessionCentered(
-				core.Text{
-					Content:    msg,
-					TestID:     "why",
-					Selectable: core.SelectableOn,
-					Style: core.Style{
-						FontSize:   15,
-						FontWeight: ui.Semibold,
-						TextAlign:  core.TextAlignCenter,
-						MaxWidth:   core.Pt(560),
-					},
-					StyleFunc: func() core.Style { return core.Style{Color: colors.Text()} },
-				},
-				core.View{
-					Style:    core.Style{Direction: core.Row, Gap: 8, Margin: core.Edges{Top: 8}},
-					Children: buttons,
-				},
-			),
-		},
+		Children:  []core.Node{sessionCentered(children...)},
 	}
 }
 

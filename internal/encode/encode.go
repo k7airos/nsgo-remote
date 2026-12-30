@@ -97,7 +97,8 @@ func (e *Encoders) New(codecName string, width, height int) (server.Encoder, err
 		}
 		enc, err := codec.NewEncoder(cfg)
 		if err == nil {
-			return &encoder{enc: enc, cfg: cfg, reopen: strings.HasSuffix(name, "_videotoolbox")}, nil
+			reopen := strings.HasSuffix(name, "_videotoolbox") || strings.HasSuffix(name, "_qsv")
+			return &encoder{enc: enc, cfg: cfg, reopen: reopen, openedRate: cfg.BitRate}, nil
 		}
 		errs = append(errs, err)
 	}
@@ -124,9 +125,11 @@ type encoder struct {
 	// cfg is what enc opened with, its bit rate the most SetBitRate sets.
 	cfg codec.EncoderConfig
 	// reopen says the backend reads its bit rate only as it opens, as
-	// VideoToolbox does (nsgo-dev/nsgo-media#103), so a new rate waits in
-	// rate for the next frame to reopen it.
+	// VideoToolbox does (nsgo-dev/nsgo-media#103), or fails when its bit rate
+	// is changed in place, as Intel QSV does on Windows, so a new rate waits
+	// in rate for the next frame to reopen it.
 	reopen     bool
+	openedRate int
 	rate       int
 	pendingKey bool
 }
@@ -142,7 +145,11 @@ func (e *encoder) SetBitRate(bps int) error {
 		return fmt.Errorf("encode: bit rate %d must be positive", bps)
 	}
 	if e.reopen {
-		e.rate = bps
+		if bps == e.openedRate {
+			e.rate = 0
+		} else {
+			e.rate = bps
+		}
 		return nil
 	}
 	if err := e.enc.SetBitRate(bps); err != nil {
@@ -162,6 +169,8 @@ func (e *encoder) reopenAt() {
 	}
 	e.enc.Close()
 	e.enc = enc
+	e.openedRate = cfg.BitRate
+	e.pendingKey = true
 }
 
 // Encode encodes frame into a single access unit: Annex B for H.264 and
