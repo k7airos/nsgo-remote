@@ -280,6 +280,14 @@ func TestOrder(t *testing.T) {
 			codecs: []string{"h264"},
 			names:  map[string][]string{"h264": {"libopenh264"}, "vp9": {"vp9_qsv"}},
 		},
+		{
+			name: "broken av1_mf skipped",
+			caps: []codec.Capability{
+				hw("h264", "h264_qsv"), hw("hevc", "hevc_qsv"), hw("av1", "av1_mf"), sw("av1", "libaom-av1"),
+			},
+			codecs: []string{"hevc", "h264", "av1"},
+			names:  map[string][]string{"h264": {"h264_qsv"}, "hevc": {"hevc_qsv"}, "av1": {"libaom-av1"}},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			codecs, names := order(tc.caps)

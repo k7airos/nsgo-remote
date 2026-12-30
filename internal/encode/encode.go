@@ -49,6 +49,12 @@ func order(caps []codec.Capability) ([]string, map[string][]string) {
 	hardware := map[string]bool{}
 	for _, hw := range []bool{true, false} {
 		for _, c := range caps {
+			// Media Foundation's av1_mf wraps each access unit in a 12-byte
+			// IVF frame header instead of raw AV1 OBUs, so standard decoders
+			// reject or drop every frame (black screen).
+			if c.Name == "av1_mf" {
+				continue
+			}
 			if c.Hardware != hw || slices.Contains(names[c.Codec], c.Name) {
 				continue
 			}
